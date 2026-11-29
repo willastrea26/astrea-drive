@@ -99,7 +99,7 @@ AD.views.vehicle = (function () {
         </dl>
         <div class="veh-actions">
           ${isVac ? `<a class="btn btn-secondary" href="#/calendar?view=week&truck=${v.id}">${I.calendar} Schedule</a>` : ''}
-          <button class="btn btn-secondary" data-vehicle-report title="A one-page compliance summary of this vehicle to give a client before a job">${I.file} Vehicle report</button>
+          <button class="btn btn-secondary" data-vehicle-report title="The plant pre-acceptance checklist for this vehicle, with its details filled in, to give a client before a job">${I.file} Vehicle report</button>
           <button class="btn btn-primary" data-edit-vehicle>${I.edit} Edit vehicle</button>
         </div>
       </header>
@@ -1328,9 +1328,9 @@ AD.views.vehicle = (function () {
     const checks = P.vehicleReportChecks ? P.vehicleReportChecks(v) : [];
     const danger = checks.some((c) => c.level === 'danger');
     AD.ui.modal({
-      title: 'Vehicle compliance summary',
+      title: `${v.type === 'Vac truck' ? 'Vacuum truck plant' : 'Plant'} pre-acceptance checklist`,
       body: `
-        <p class="rep-lede">A one-page summary of ${esc(v.id)} to give a client before a job: identification, registration, maintenance, safety equipment and the documents you can supply. No costs or internal figures.</p>
+        <p class="rep-lede">The pre-acceptance checklist a client asks for before ${esc(v.id)} goes on site, in Astrea's colours. Plant details are filled in from Astrea Drive; the Verify and Check boxes are left to tick at the inspection.</p>
         <div class="form-grid">
           <div class="field"><label for="vr-client">Prepared for</label><input id="vr-client" type="text" maxlength="60" value="${esc(client)}" placeholder="Client (optional)"></div>
           <div class="field"><label for="vr-job">Job or site</label><input id="vr-job" type="text" maxlength="60" value="${esc(job)}" placeholder="Job number or site (optional)"></div>
@@ -1355,7 +1355,7 @@ AD.views.vehicle = (function () {
             close();
             AD.ui.toast(`Downloaded ${filename}`);
           } catch (err) {
-            console.error('Vehicle compliance summary failed:', err);
+            console.error('Pre-acceptance checklist failed:', err);
             status.textContent = 'Could not create the PDF. Check your connection and try again.';
             go.disabled = false;
           }
