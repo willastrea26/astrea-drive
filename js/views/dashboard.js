@@ -596,11 +596,11 @@ AD.views.dashboard = (function () {
     const behind = srcs.filter((x) => x.behind);
     // Headline: days since each source last had new data. When one is
     // behind, only the late ones are highlighted so they stand out.
-    // Each source shown by its company logo, on a small white tag so the
-    // dark lettering in some of them still reads on the navy card.
+    // Each source shown by its company logo, straight on the card; Netstar
+    // uses a copy with its dark lettering made light so it reads on navy.
     const LOGO = { WEX: 'wex', BP: 'bp', Linkt: 'linkt', GPS: 'netstar' };
     const mark = (x) => (LOGO[x.name]
-      ? `<span class="src-logo src-${LOGO[x.name]}"><img src="assets/logos/${LOGO[x.name]}.svg" alt="${x.name === 'GPS' ? 'Netstar GPS' : esc(x.name)}"></span>`
+      ? `<span class="src-logo src-${LOGO[x.name]}"><img src="assets/logos/${LOGO[x.name] === 'netstar' ? 'netstar-light' : LOGO[x.name]}.svg" alt="${x.name === 'GPS' ? 'Netstar GPS' : esc(x.name)}"></span>`
       : esc(x.name));
     const ages = srcs.map((x) => `<span class="src-age">${mark(x)}${behind.length && !x.behind ? x.age : b(x.age)}</span>`).join('');
     const newest = 'Newest: ' + srcs.map((x) => `${esc(x.name)} ${short(x.to)}`).join(' · ');

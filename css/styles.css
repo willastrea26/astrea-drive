@@ -1498,9 +1498,6 @@ input[type=text], input[type=number], input[type=date], input[type=datetime-loca
 .cs-card-split { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; margin-top: 6px; }
 .cs-card { display: inline-flex; align-items: center; gap: 7px; font-size: 14px; color: var(--ink); white-space: nowrap; }
 .cs-card b { font-weight: 700; font-variant-numeric: tabular-nums; }
-.cs-card .src-logo { height: auto; padding: 0; background: none; border-radius: 0; }
-.cs-card .src-logo img { height: 18px; }
-.cs-card .src-logo.src-bp img { height: 28px; margin: -3px 0; }
 /* Total spend: this year's forecast, violet like the forecast on the chart */
 .cs-year-forecast { color: var(--violet); cursor: default; }
 .cs-year-forecast b { font-weight: 700; }
@@ -1809,14 +1806,16 @@ input[type=text], input[type=number], input[type=date], input[type=datetime-loca
 .ib-text { font-size: 17px; line-height: 1.35; letter-spacing: -0.01em; }
 .ib-text b { font-weight: 700; color: var(--ib-tone); transition: color .45s ease; }
 .ib-sub { font-size: 13px; color: var(--muted); }
-/* Notifications' "Days without new data": each source by its company logo,
-   on a small white tag (some logos are dark lettering), then its day count. */
-.src-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 20px; padding: 2px 0 3px; }
+/* Source company logos (Notifications "Days without new data", and the Fuel
+   share card), straight on the navy card. Netstar uses netstar-light.svg,
+   its dark lettering recoloured so it reads here. */
+.src-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 22px; padding: 2px 0 3px; }
 .src-age { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
-.src-logo { display: inline-grid; place-items: center; height: 24px; padding: 0 8px; background: #fff; border-radius: 6px; }
-.src-logo img { display: block; height: 14px; width: auto; }
-.src-logo.src-bp img { height: 19px; }
-.src-logo.src-netstar img { height: 13px; }
+.src-logo { display: inline-grid; place-items: center; }
+.src-logo img { display: block; height: 18px; width: auto; }
+.src-logo.src-linkt img { height: 20px; }
+.src-logo.src-bp img { height: 28px; margin: -3px 0; }
+.src-logo.src-netstar img { height: 17px; }
 @media (max-width: 520px) { .src-row { display: grid; grid-template-columns: repeat(2, max-content); gap: 8px 24px; } }
 .ib-go { color: var(--muted); display: grid; place-items: center; }
 .ib-go .ico { width: 18px; height: 18px; }
