@@ -2469,9 +2469,9 @@ h1, h2, h3 { letter-spacing: -0.02em; }
 .veh-facts > div { min-width: 0; }
 .veh-facts dt { font-size: 12.5px; color: var(--muted); margin-bottom: 4px; }
 .veh-facts dd { margin: 0; font-size: 15.5px; font-weight: 600; font-family: var(--font-display); white-space: nowrap; }
-/* Actions stack beside the photo, so the figures keep their room. */
-.veh-actions { display: flex; flex-direction: column; gap: 8px; align-items: stretch; }
-.veh-actions .btn { justify-content: flex-start; }
+/* Actions in one row; the figures beside them wrap rather than collide when space is tight. */
+.veh-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; align-items: center; }
+.veh-actions .btn { white-space: nowrap; }
 
 /* Photo drop zone */
 .veh-photo {
@@ -2810,7 +2810,7 @@ h1, h2, h3 { letter-spacing: -0.02em; }
 @media (max-width: 720px) {
   .veh-hero { grid-template-columns: minmax(0, 1fr); }
   .veh-photo { height: 160px; }
-  .veh-actions { grid-column: 1; justify-self: start; grid-row: auto; flex-direction: row; flex-wrap: wrap; }
+  .veh-actions { grid-column: 1; justify-self: start; grid-row: auto; justify-content: flex-start; }
   .veh-facts { flex-wrap: wrap; gap: 18px 28px; }
   .strip-5 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .rev-split { flex-direction: column; align-items: stretch; }
