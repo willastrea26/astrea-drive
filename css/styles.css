@@ -2708,6 +2708,39 @@ h1, h2, h3 { letter-spacing: -0.02em; }
 .cost-type { display: inline-flex; align-items: center; gap: 7px; font-weight: 600; }
 .cost-type > i { width: 9px; height: 9px; border-radius: 3px; flex: none; }
 
+/* Vehicle Costs tab: Cost history, one block per month */
+.ch-filters { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 12px; }
+.ch-chip {
+  display: inline-flex; align-items: center; gap: 7px; padding: 5px 11px; border-radius: 999px;
+  border: 1px solid var(--rule); background: transparent; color: var(--ink-2); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer;
+}
+.ch-chip:hover { background: var(--hover); color: var(--ink); }
+.ch-chip > i { width: 8px; height: 8px; border-radius: 2px; }
+.ch-chip small { color: var(--muted); font-weight: 500; font-variant-numeric: tabular-nums; }
+.ch-chip.on { background: var(--mint); border-color: var(--mint); color: var(--on-mint); }
+.ch-chip.on small { color: inherit; opacity: .75; }
+@media (min-width: 861px) {
+  .ch-table { table-layout: fixed; }
+  .ch-table .c-date { width: 118px; }
+  .ch-table .c-type { width: 128px; }
+  .ch-table .c-sup { width: 170px; }
+  .ch-table .c-amt { width: 128px; }
+}
+.ch-table .ch-mrow th, .ch-table .ch-mrow td { background: var(--paper-2); padding-top: 10px; padding-bottom: 10px; vertical-align: middle; }
+.ch-table .ch-mrow th { padding-left: 8px; text-transform: none; letter-spacing: 0; }
+.ch-table .ch-mrow td.num { padding-right: 8px; }
+.ch-table .ch-mrow b { font-size: 15px; }
+.ch-toggle {
+  display: inline-flex; align-items: center; gap: 10px; padding: 0; border: 0; background: none; cursor: pointer;
+  font: inherit; font-size: 15px; font-weight: 700; color: var(--ink);
+}
+.ch-toggle .ico { width: 16px; height: 16px; color: var(--muted); transition: transform .15s ease; transform: rotate(90deg); }
+.ch-month.is-closed .ch-toggle .ico { transform: none; }
+.ch-toggle small { font-size: 13px; font-weight: 500; color: var(--muted); }
+.ch-month.is-closed tr:not(.ch-mrow) { display: none; }
+.ch-mix { display: flex; gap: 2px; height: 6px; border-radius: 3px; overflow: hidden; }
+.ch-mix i { display: block; min-width: 3px; height: 100%; }
+
 /* KPI strip variants used on the revenue tab / dashboard */
 .strip-5 { grid-template-columns: repeat(5, minmax(0, 1fr)); }
 .strip-item.is-static { cursor: default; }

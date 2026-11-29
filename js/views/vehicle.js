@@ -130,6 +130,7 @@ AD.views.vehicle = (function () {
     tb.querySelector('[data-record]') && (tb.querySelector('[data-record]').onclick = () => AD.serviceForm(v.id));
     tb.querySelector('[data-report]') && (tb.querySelector('[data-report]').onclick = () => AD.defectForm(v.id));
     tb.querySelector('[data-add-cost]') && (tb.querySelector('[data-add-cost]').onclick = () => AD.vehicleCostForm(v.id, () => draw()));
+    if (tab === 'costs') bindCostHistory(tb);
     tb.querySelectorAll('[data-resolve]').forEach((b) => (b.onclick = () => AD.resolveDefect(b.dataset.resolve)));
     tb.querySelectorAll('[data-photos]').forEach((b) => (b.onclick = (e) => { e.preventDefault(); e.stopPropagation(); AD.viewDefectPhotos(b.dataset.photos); }));
     tb.querySelectorAll('[data-booking]').forEach((b) => (b.onclick = () => AD.go('calendar', { view: 'day', date: T.dateKey(AD.store.get('bookings', b.dataset.booking).start), open: b.dataset.booking })));
@@ -1363,7 +1364,6 @@ AD.views.vehicle = (function () {
     const maintenance = (totals.Servicing || 0) + (totals.Repairs || 0) + (totals.Tyres || 0);
     const ownership = (totals.Registration || 0) + (totals.Insurance || 0) + (totals.Finance || 0);
     const used = Object.keys(totals).sort((a, b) => totals[b] - totals[a]);
-    const latest = rows.slice(0, 50);
 
     const kpi = (label, value, sub) => `<div class="cost-kpi"><span>${esc(label)}</span><strong>${L.fmtAUD(value)}</strong><small>${esc(sub)}</small></div>`;
     const hasUnitCost = v.unitCost != null && v.unitCost !== '';
@@ -1394,18 +1394,101 @@ AD.views.vehicle = (function () {
         ${vehicleCostChart(months, used, totals)}
       </section>
 
-      <section class="section">
-        ${sectionHead({ title: 'Cost history', meta: rows.length ? `${rows.length} records · newest first` : 'No costs recorded', level: 3 })}
-        <div class="table-wrap"><table class="data"><thead><tr><th>Date</th><th>Type</th><th>Details</th><th class="col-opt">Supplier</th><th class="num">Amount</th></tr></thead><tbody>
-          ${latest.map((r) => {
-            const detail = r.description || r.source || r.category;
-            const fuelMeta = r.category === 'Fuel' && r.litres ? ` · ${Math.round(r.litres).toLocaleString('en-AU')} L` : '';
-            const renew = r.renewalDate ? `<span class="t2">Renews ${T.fmtKey(r.renewalDate)}</span>` : '';
-            return `<tr><td class="nowrap">${T.fmtKey(r.date)}</td><td><span class="cost-type"><i style="background:${COST_COLORS[r.category] || COST_COLORS.Other}"></i>${esc(r.category)}</span></td><td>${esc(detail)}${fuelMeta ? `<span class="t2">${esc(fuelMeta.slice(3))}</span>` : ''}${r.reference ? `<span class="t2">Ref ${esc(r.reference)}</span>` : ''}${renew}</td><td class="col-opt">${r.supplier ? esc(r.supplier) : dash}</td><td class="num"><b>${L.fmtAUD(r.amount)}</b></td></tr>`;
-          }).join('') || '<tr><td colspan="5" class="empty">No costs recorded for this vehicle in the last 12 months.</td></tr>'}
-        </tbody></table></div>
-        ${rows.length > latest.length ? `<p class="section-foot muted small">Showing the latest ${latest.length} of ${rows.length} records.</p>` : ''}
-      </section>`;
+      ${costHistory(v, rows)}`;
+  }
+
+  // Cost history: one block per month (newest open, the rest folded), with
+  // type filters. The filter and which months are open survive the page's
+  // background redraws, and reset when you move to another vehicle.
+  const hist = { vid: null, filter: 'All', open: null };   // open: null = just the newest month
+  // Card statements shout ("MANAGEMENT FEE"); show them in sentence case.
+  const sentence = (s) => (s && s === s.toUpperCase() && /[A-Z]{3}/.test(s) ? s.charAt(0) + s.slice(1).toLowerCase() : s);
+
+  function costHistory(v, rows) {
+    if (hist.vid !== v.id) { hist.vid = v.id; hist.filter = 'All'; hist.open = null; }
+    const counts = {};
+    rows.forEach((r) => { counts[r.category] = (counts[r.category] || 0) + 1; });
+    const cats = Object.keys(counts).sort((a, b) => counts[b] - counts[a]);
+    if (hist.filter !== 'All' && !counts[hist.filter]) hist.filter = 'All';
+    const shown = hist.filter === 'All' ? rows : rows.filter((r) => r.category === hist.filter);
+
+    // Rows arrive newest first, so a month's rows are consecutive.
+    const groups = [];
+    shown.forEach((r) => {
+      const key = String(r.date || '').slice(0, 7);
+      let g = groups[groups.length - 1];
+      if (!g || g.key !== key) { g = { key, rows: [], total: 0, byCat: {} }; groups.push(g); }
+      const amt = Number(r.amount) || 0;
+      g.rows.push(r); g.total += amt;
+      g.byCat[r.category] = (g.byCat[r.category] || 0) + amt;
+    });
+    const isOpen = (g, i) => (hist.open ? hist.open.has(g.key) : i === 0);
+    const monthName = (key) => { const [y, m] = key.split('-').map(Number); return m ? `${T.MONTHS[m - 1]} ${y}` : 'Undated'; };
+    const dayLabel = (d) => { const k = String(d || '').slice(0, 10); if (!k) return '—'; const [, m, day] = k.split('-').map(Number); return `${T.DOW[T.dayOfWeek(k)]} ${day} ${T.MONTHS[m - 1].slice(0, 3)}`; };
+
+    const row = (r) => {
+      const meta = [
+        r.category === 'Fuel' && r.litres ? `${Math.round(r.litres).toLocaleString('en-AU')} L` : '',
+        r.reference ? `Ref ${esc(r.reference)}` : '',
+        r.card && r.supplier && r.supplier !== r.card ? `${esc(r.card)} card` : '',
+        r.renewalDate ? `Renews ${T.fmtKey(r.renewalDate)}` : ''
+      ].filter(Boolean).join(' · ');
+      const supplier = r.supplier || r.card || '';
+      return `<tr>
+        <td class="nowrap">${dayLabel(r.date)}</td>
+        <td><span class="cost-type"><i style="background:${COST_COLORS[r.category] || COST_COLORS.Other}"></i>${esc(r.category)}</span></td>
+        <td>${esc(sentence(r.description || r.source || r.category))}${meta ? `<span class="t2">${meta}</span>` : ''}</td>
+        <td class="col-opt">${supplier ? esc(supplier) : dash}</td>
+        <td class="num"><b>${L.fmtAUD(r.amount)}</b></td>
+      </tr>`;
+    };
+    // A month's header: name, record count, a thin bar of what it went on, total.
+    const mix = (g) => {
+      const parts = Object.keys(COST_COLORS).filter((c) => g.byCat[c] > 0);
+      return `<span class="ch-mix" aria-hidden="true">${parts.map((c) => `<i style="flex:${g.byCat[c].toFixed(2)};background:${COST_COLORS[c]}" title="${esc(c)} ${L.fmtAUD(g.byCat[c])}"></i>`).join('')}</span>`;
+    };
+    const month = (g, i) => `<tbody class="ch-month${isOpen(g, i) ? '' : ' is-closed'}" data-key="${g.key}">
+      <tr class="ch-mrow">
+        <th colspan="3" scope="rowgroup"><button type="button" class="ch-toggle" data-ch-month aria-expanded="${isOpen(g, i)}">${I.chevR}<span>${esc(monthName(g.key))}</span><small>${g.rows.length} record${g.rows.length === 1 ? '' : 's'}</small></button></th>
+        <td class="col-opt">${mix(g)}</td>
+        <td class="num"><b>${L.fmtAUD(g.total)}</b></td>
+      </tr>
+      ${g.rows.map(row).join('')}
+    </tbody>`;
+
+    const chip = (key, label, n) => `<button type="button" class="ch-chip${hist.filter === key ? ' on' : ''}" data-ch-filter="${esc(key)}" aria-pressed="${hist.filter === key}">${key !== 'All' ? `<i style="background:${COST_COLORS[key] || COST_COLORS.Other}"></i>` : ''}${esc(label)}<small>${n}</small></button>`;
+    const allOpen = groups.length && groups.every((g, i) => isOpen(g, i));
+    return `<section class="section cost-history">
+      ${sectionHead({ title: 'Cost history', level: 3,
+        meta: rows.length ? `${rows.length} records over 12 months` : 'No costs recorded',
+        actions: groups.length > 1 ? `<button type="button" class="btn btn-ghost btn-sm" data-ch-all="${allOpen ? 'close' : 'open'}">${allOpen ? 'Fold all months' : 'Open all months'}</button>` : '' })}
+      ${cats.length > 1 ? `<div class="ch-filters" role="group" aria-label="Filter by type">${chip('All', 'All', rows.length)}${cats.map((c) => chip(c, c, counts[c])).join('')}</div>` : ''}
+      <div class="table-wrap"><table class="data ch-table">
+        <colgroup><col class="c-date"><col class="c-type"><col><col class="c-sup"><col class="c-amt"></colgroup>
+        <thead><tr><th>Date</th><th>Type</th><th>Details</th><th class="col-opt">Supplier</th><th class="num">Amount</th></tr></thead>
+        ${groups.map(month).join('') || '<tbody><tr><td colspan="5" class="empty">No costs recorded for this vehicle in the last 12 months.</td></tr></tbody>'}
+      </table></div>
+    </section>`;
+  }
+
+  function bindCostHistory(tb) {
+    const box = tb.querySelector('.cost-history');
+    if (!box) return;
+    const remember = () => { hist.open = new Set([...box.querySelectorAll('tbody.ch-month:not(.is-closed)')].map((b) => b.dataset.key)); };
+    box.querySelectorAll('[data-ch-filter]').forEach((b) => (b.onclick = () => { hist.filter = b.dataset.chFilter; hist.open = null; draw(); }));
+    box.querySelectorAll('[data-ch-month]').forEach((b) => (b.onclick = () => {
+      const body = b.closest('tbody');
+      const open = body.classList.contains('is-closed');
+      body.classList.toggle('is-closed', !open);
+      b.setAttribute('aria-expanded', String(open));
+      remember();
+    }));
+    const all = box.querySelector('[data-ch-all]');
+    if (all) all.onclick = () => {
+      const open = all.dataset.chAll === 'open';
+      hist.open = open ? new Set([...box.querySelectorAll('tbody.ch-month')].map((b) => b.dataset.key)) : new Set();
+      draw();
+    };
   }
 
   function vehicleCostChart(months, used, totals) {

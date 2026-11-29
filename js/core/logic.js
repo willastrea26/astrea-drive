@@ -391,7 +391,9 @@ AD.logic = (function () {
     (S().all('fuel_entries') || []).filter((r) => r.vehicleId === v.id).forEach((r) => add({
       id: r.id, vehicleId: v.id, date: r.date, category: 'Fuel', amount: r.cost,
       supplier: r.brand || '', description: r.product || 'Fuel-card transaction',
-      reference: r.docket || '', source: 'Fuel import', litres: Number(r.litres) || 0
+      reference: r.docket || '', source: 'Fuel import', litres: Number(r.litres) || 0,
+      // Which card it was on (same rule as the Cost sheet): BP PDF imports, else WEX.
+      card: String(r.id || '').startsWith('fuel-bp-') || /^BP PDF/.test(r.source || '') ? 'BP' : 'WEX'
     }));
 
     (S().all('services') || []).filter((r) => r.vehicleId === v.id).forEach((r) => {
