@@ -1444,12 +1444,15 @@ AD.fleetReportPdf = (function () {
     if (visits.length > 10) g.text(`and ${visits.length - 10} more in the Activity log.`, M.l, y + 4, { size: 7.4, italic: true, color: C.muted });
   }
 
-  /* ------------------------------------------------------------ vehicle report
-     One vehicle, for a client: what it is and whether it's compliant to work
-     — registration, servicing, safety checks, open defects, recent service
-     history and the documents held. Deliberately no costs, fuel, tolls or
-     driver names. Same brand, type scale and table style as the Fleet Report,
-     usually one A4 page. */
+  /* ------------------------------------------------- vehicle compliance summary
+     One vehicle, for a client who is about to have it on their job: what it
+     is, that it's registered, maintained and carries its safety equipment,
+     whether any defects are open, and which documents can be supplied. Laid
+     out as a plain business document (white page, numbered sections, ruled
+     tables, a reference number and an authorisation block), not a dashboard.
+     Only facts the app holds are stated: anything not recorded is left off,
+     and the app warns about it before downloading. No costs, odometer,
+     engine hours, GPS or driver names. */
 
   /** An image's natural size, so it can be fitted without stretching. */
   function imgSize(src) {
@@ -1460,13 +1463,12 @@ AD.fleetReportPdf = (function () {
       im.src = src;
     });
   }
-  /** A photo as a JPEG no bigger than `maxPx` on its long side: jsPDF can't
-      take WebP, and a phone photo would bloat the file. null if unreadable. */
+  /** A photo as a JPEG cropped to `aspect` (w / h), no bigger than `maxPx`:
+      jsPDF can't take WebP, and a phone photo would bloat the file. */
   async function photoJpeg(src, aspect, maxPx = 1400) {
     if (!src) return null;
     const im = await new Promise((res) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => res(null); i.src = src; });
     if (!im || !im.naturalWidth) return null;
-    // Crop from the centre to the frame's shape (w / h), so it fills the frame.
     let sw = im.naturalWidth, sh = im.naturalHeight;
     if (aspect) { if (sw / sh > aspect) sw = sh * aspect; else sh = sw / aspect; }
     const sx = (im.naturalWidth - sw) / 2, sy = (im.naturalHeight - sh) / 2;
@@ -1478,221 +1480,223 @@ AD.fleetReportPdf = (function () {
     cx.drawImage(im, sx, sy, sw, sh, 0, 0, cv.width, cv.height);
     try { return cv.toDataURL('image/jpeg', 0.88); } catch (e) { return null; }
   }
-  async function generateVehicle(v, onProgress) {
-    const notify = (t) => onProgress && onProgress(t);
+
+  const longDate = (k) => { if (!k) return ''; const p = T.parseKey(String(k).slice(0, 10)); return `${p.d} ${T.MONTHS[p.m - 1]} ${p.y}`; };
+
+  /** Everything the summary states about a vehicle, from the app's records. */
+  function vehicleFacts(v) {
     const L = AD.logic;
+    const today = T.todayKey();
+    const days = (k) => (k ? T.daysBetween(today, String(k).slice(0, 10)) : null);
+    const s = L.serviceState(v);
+    const services = (AD.store.all('services') || []).filter((x) => x.vehicleId === v.id)
+      .sort((a, b) => String(b.date).localeCompare(String(a.date)));
+    const next = [];
+    if (s.triggers && s.triggers.date && v.nextServiceDate) next.push(longDate(v.nextServiceDate));
+    if (s.triggers && s.triggers.km && s.hasKm) next.push(L.fmtKm(v.nextServiceKm));
+    if (s.triggers && s.triggers.hours && s.hasHours) next.push(L.fmtHours(v.nextServiceHours));
+    const open = (L.openDefects ? L.openDefects(v.id) : []) || [];
+    const serious = open.filter((d) => d.priority === 'Critical' || d.priority === 'High').length;
+    const docs = (AD.store.all('documents') || []).filter((d) => d.vehicleId === v.id && d.placeholder === false);
+    const insurance = docs.find((d) => /insur|currency/i.test(`${d.category || ''} ${d.name || ''}`));
+    return {
+      today, model: String(v.model || '').split(' — ')[0],
+      regoDays: days(v.regoExpiry), svcState: s.state, next, last: services[0] || null,
+      open, serious, faDays: days(v.firstAidNextDue), feDays: days(v.fireExtNextDue), docs, insurance
+    };
+  }
+
+  /** What to fix (or know) before sending the summary to a client. */
+  function vehicleReportChecks(v) {
+    const f = vehicleFacts(v);
+    const out = [];
+    const add = (level, text) => out.push({ level, text });
+    if (f.regoDays == null) add('warn', 'No registration expiry is recorded, so registration is left off.');
+    else if (f.regoDays < 0) add('danger', `Registration expired on ${longDate(v.regoExpiry)}.`);
+    else if (f.regoDays <= 14) add('warn', `Registration expires in ${f.regoDays} day${f.regoDays === 1 ? '' : 's'} (${longDate(v.regoExpiry)}).`);
+    if (f.svcState === 'overdue') add('danger', 'The vehicle is overdue for a service.');
+    if (f.serious) add('danger', `${f.serious} critical or high-priority defect${f.serious === 1 ? ' is' : 's are'} open.`);
+    if (f.faDays == null && f.feDays == null) add('warn', 'No first aid kit or fire extinguisher check dates are recorded, so safety equipment is left off.');
+    else {
+      if (f.feDays == null) add('warn', 'No fire extinguisher check date is recorded, so it is left off.');
+      else if (f.feDays < 0) add('danger', 'The fire extinguisher check is overdue.');
+      if (f.faDays == null) add('warn', 'No first aid kit check date is recorded, so it is left off.');
+      else if (f.faDays < 0) add('danger', 'The first aid kit check is overdue.');
+    }
+    if (!f.insurance) add('warn', 'No insurance certificate of currency is on file. Clients usually ask for one.');
+    return out;
+  }
+
+  async function generateVehicle(v, onProgress, opts = {}) {
+    const notify = (t) => onProgress && onProgress(t);
     notify('Loading PDF engine…');
     const jsPDF = await loadJsPDF();
-    notify('Gathering vehicle details…');
-    const logos = {
-      astreaBlue: await loadImg('assets/astrea-logo-blue.png'),
-      astreaWhite: await loadImg('assets/astrea-logo-white.png'),
-      driveBlue: await loadImg('assets/logo-horizontal-white.png'),
-      driveWhite: await loadImg('assets/logo-lockup.png')
-    };
-    // The vehicle's own photo if it has one; otherwise the band carries just the road "A".
-    const photo = v.photo ? await photoJpeg(await loadImg(v.photo), 62 / 42) : null;
-    const photoDims = photo ? await imgSize(photo) : null;
+    notify('Preparing summary…');
+    const f = vehicleFacts(v);
+    const logo = await loadImg('assets/astrea-logo-blue.png');
+    const PH = { w: 50, h: 34 };
+    const photo = v.photo ? await photoJpeg(await loadImg(v.photo), PH.w / PH.h) : null;
 
-    const today = T.todayKey();
-    const fmt = (k) => (k ? T.fmtKey(String(k).slice(0, 10)) : '—');
-    const longDate = (k) => { const p = T.parseKey(k); return `${p.d} ${T.MONTHS[p.m - 1]} ${p.y}`; };
-    const model = String(v.model || '').split(' — ')[0];
-    const isHours = (L.HOURS_TYPES && L.HOURS_TYPES.has(v.type)) || (v.engineHours != null && v.engineHours !== '');
-    const tracked = v.odometerSource === 'telematics' || !!v.netstarRego;
-
-    // Status: blue = fine, amber = due soon, red = overdue/expired, muted = not recorded.
-    const TONE = { ok: C.blue, soon: C.amberInk, overdue: C.red, none: C.muted };
-    const r = v.regoExpiry ? L.regoState(v) : null;
-    const rego = !r ? { tone: 'none', word: 'Not recorded', detail: 'No expiry date on file' }
-      : r.state === 'overdue' ? { tone: 'overdue', word: 'Expired', detail: `Expired ${fmt(v.regoExpiry)}` }
-      : r.days <= 30 ? { tone: 'soon', word: 'Renewal due', detail: `Expires ${fmt(v.regoExpiry)}` }
-      : { tone: 'ok', word: 'Current', detail: `Until ${fmt(v.regoExpiry)}` };
-
-    const s = L.serviceState(v);
-    const services = (AD.store.all('services') || []).filter((x) => x.vehicleId === v.id).sort((a, b) => String(b.date).localeCompare(String(a.date)));
-    const nextBits = [];
-    if (s.triggers && s.triggers.date && v.nextServiceDate) nextBits.push(fmt(v.nextServiceDate));
-    if (s.triggers && s.triggers.km && s.hasKm) nextBits.push(L.fmtKm(v.nextServiceKm));
-    if (s.triggers && s.triggers.hours && s.hasHours) nextBits.push(L.fmtHours(v.nextServiceHours));
-    const svc = !nextBits.length && !services.length ? { tone: 'none', word: 'Not recorded', detail: 'No service schedule on file' }
-      : s.state === 'overdue' ? { tone: 'overdue', word: 'Overdue', detail: nextBits.length ? `Was due ${nextBits.join(' or ')}` : 'Past its service limit' }
-      : s.state === 'soon' ? { tone: 'soon', word: 'Due soon', detail: `Due ${nextBits.join(' or ')}` }
-      : { tone: 'ok', word: 'Up to date', detail: nextBits.length ? `Next ${nextBits.join(' or ')}` : `Last serviced ${fmt(services[0] && services[0].date)}` };
-
-    const open = (L.openDefects ? L.openDefects(v.id) : []) || [];
-    const byPri = (p) => open.filter((d) => d.priority === p).length;
-    const serious = byPri('Critical') + byPri('High');
-    const defect = !open.length ? { tone: 'ok', word: 'None open', detail: 'No reported defects outstanding' }
-      : { tone: serious ? 'overdue' : 'soon', word: `${open.length} open`,
-          detail: ['Critical', 'High', 'Medium', 'Low'].filter((p) => byPri(p)).map((p) => `${byPri(p)} ${p.toLowerCase()}`).join(', ') };
-
-    const check = (k) => {
-      if (!k) return null;
-      const d = T.daysBetween(today, String(k).slice(0, 10));
-      return { k, d, tone: d < 0 ? 'overdue' : d <= 30 ? 'soon' : 'ok', word: d < 0 ? 'Overdue' : d <= 30 ? 'Due soon' : 'Current' };
-    };
-    const firstAid = check(v.firstAidNextDue), fireExt = check(v.fireExtNextDue);
-    const safetyChecks = [firstAid, fireExt].filter(Boolean);
-    const worst = ['overdue', 'soon', 'ok'].find((t) => safetyChecks.some((c) => c.tone === t));
-    const safety = !safetyChecks.length ? { tone: 'none', word: 'Not recorded', detail: 'No first aid or extinguisher checks on file' }
-      : { tone: worst, word: worst === 'overdue' ? 'Check overdue' : worst === 'soon' ? 'Check due soon' : 'Current',
-          detail: [firstAid && `First aid ${fmt(firstAid.k)}`, fireExt && `Extinguisher ${fmt(fireExt.k)}`].filter(Boolean).join(' · ') };
-
-    const docs = (AD.store.all('documents') || []).filter((d) => d.vehicleId === v.id && d.placeholder === false);
-
-    notify('Drawing report…');
     const doc = new jsPDF({ unit: 'mm', format: 'a4', orientation: 'portrait', compress: true });
-    doc.setProperties({ title: `Astrea Vehicle Report — ${v.id}`, subject: 'Vehicle report', author: 'Astrea Drive', creator: 'Astrea Drive' });
+    const ref = `VCS-${v.id}-${f.today.replace(/-/g, '').slice(2)}`;
+    doc.setProperties({ title: `Vehicle Compliance Summary — ${v.id}`, subject: `Vehicle compliance summary ${ref}`, author: 'Astrea Pty Ltd', creator: 'Astrea Drive' });
     const g = mk(doc);
-    const page = { n: 1 };
+    const X = 18, W = PAGE.w - 36;               // a little more margin than the Fleet Report: it's a letter-style document
+    const ink = C.navy, soft = C.body, quiet = C.muted;
+    const RED = C.red, AMBER = C.amberInk;
+    let y = 0, pageNo = 1;
+
     const footer = () => {
-      g.line(M.l, PAGE.h - 13, PAGE.w - M.r, PAGE.h - 13, C.rule, 0.25);
-      g.text(`Vehicle report  ·  ${v.id}${v.rego ? '  ·  ' + v.rego : ''}  ·  Issued ${fmt(today)}`, M.l, PAGE.h - 8.5, { size: 6.75, color: C.muted });
-      g.text(String(page.n).padStart(2, '0'), PAGE.w - M.r, PAGE.h - 8.5, { size: 9, bold: true, color: C.navy, align: 'right' });
+      g.line(X, PAGE.h - 15, X + W, PAGE.h - 15, C.rule, 0.25);
+      g.text(`Astrea Pty Ltd   ·   Vehicle Compliance Summary   ·   ${v.id}   ·   Ref ${ref}`, X, PAGE.h - 10.5, { size: 6.75, color: quiet });
+      g.text(`Page ${pageNo}`, X + W, PAGE.h - 10.5, { size: 6.75, color: quiet, align: 'right' });
     };
-    const LIMIT = PAGE.h - 20;
-    let y = 0;
     const room = (h) => {
-      if (y + h <= LIMIT) return;
-      doc.addPage(); page.n += 1;
-      // Later pages: the Fleet Report's running header.
-      if (logos.astreaBlue) { try { doc.addImage(logos.astreaBlue, 'PNG', M.l, 8.6, 24, 5.64, undefined, 'FAST'); } catch (e) { /* text below */ } }
-      if (logos.driveBlue) { try { doc.addImage(logos.driveBlue, 'PNG', PAGE.w - M.r - 27, 6.4, 27, 7.6, undefined, 'FAST'); } catch (e) { /* none */ } }
-      g.line(M.l, 18.6, PAGE.w - M.r, 18.6, C.rule, 0.25);
-      g.rect(M.l, 18.2, 16, 0.8, C.blue);
-      footer();
-      y = 30;
+      if (y + h <= PAGE.h - 24) return;
+      doc.addPage(); pageNo += 1; footer(); y = 22;
     };
 
-    /* Title band: brand blue, the road "A" faint behind, the vehicle large, its photo framed on the right. */
-    const BAND = 62;
-    g.rect(0, 0, PAGE.w, BAND, C.blue);
-    driveMark(g, photo ? 104 : 128, -14, photo ? 96 : 104, C.white, 0.08);
-    if (logos.driveWhite) { try { doc.addImage(logos.driveWhite, 'PNG', M.l, 10, 36, 9.8, undefined, 'FAST'); } catch (e) { g.text('Astrea Drive', M.l, 17, { size: 12.4, bold: true, color: C.white }); } }
-    else g.text('Astrea Drive', M.l, 17, { size: 12.4, bold: true, color: C.white });
-    const light = [205, 222, 250];
-    g.text('Vehicle report', M.l, 30.5, { size: 12.4, bold: true, color: light });
-    g.text(v.id, M.l, 44, { size: 36, bold: true, color: C.white });
-    g.text([v.year, v.make, model].filter(Boolean).join(' ') || v.type || '', M.l, 51.5, { size: 10.1, bold: true, color: C.white });
-    g.text([v.type, v.rego ? `Rego ${v.rego}` : '', `Issued ${longDate(today)}`].filter(Boolean).join('   ·   '), M.l, 56.5, { size: 6.75, color: light });
-    if (photo && photoDims) {
-      // Fitted inside a white frame, letterboxed rather than stretched.
-      const bw = 62, bh = 42, bx = PAGE.w - M.r - bw, by = 10;
-      g.roundRect(bx - 1.2, by - 1.2, bw + 2.4, bh + 2.4, 2, C.white);
-      const k = Math.min(bw / photoDims.w, bh / photoDims.h);
-      const iw = photoDims.w * k, ih = photoDims.h * k;
-      try { doc.addImage(photo, 'JPEG', bx + (bw - iw) / 2, by + (bh - ih) / 2, iw, ih, undefined, 'FAST'); } catch (e) { /* skip the photo */ }
-    }
+    /* Letterhead: company logo, document title and reference. */
+    if (logo) { try { doc.addImage(logo, 'PNG', X, 15, 30, 7.05, undefined, 'FAST'); } catch (e) { g.text('Astrea', X, 21, { size: 12.4, bold: true, color: C.blue }); } }
+    else g.text('Astrea', X, 21, { size: 12.4, bold: true, color: C.blue });
+    g.text('Vehicle Compliance Summary', X + W, 19.5, { size: 12.4, bold: true, color: ink, align: 'right' });
+    g.text(`Ref ${ref}`, X + W, 24.5, { size: 6.75, color: quiet, align: 'right' });
+    g.line(X, 29, X + W, 29, ink, 0.4);
     footer();
-    y = BAND + 8;
 
-    /* At a glance: four status tiles. */
-    const tiles = [['Registration', rego], ['Servicing', svc], ['Defects', defect], ['Safety checks', safety]];
-    const tw = (CONTENT_W - 3 * 4) / 4, th = 22.5;
-    tiles.forEach(([label, t], i) => {
-      const x = M.l + i * (tw + 4);
-      g.rect(x, y, tw, th, C.ruleSoft);
-      g.rect(x, y, tw, 0.9, TONE[t.tone]);
-      caps(g, label, x + 3.5, y + 6);
-      g.text(t.word, x + 3.5, y + 12.5, { size: 12.4, bold: true, color: TONE[t.tone] });
-      g.text(t.detail, x + 3.5, y + 17, { size: 6.75, color: C.body, maxWidth: tw - 7 });
+    /* Issue details. */
+    const meta = [
+      opts.client ? ['Prepared for', opts.client] : null,
+      opts.job ? ['Job or site', opts.job] : null,
+      ['Date of issue', longDate(f.today)]
+    ].filter(Boolean);
+    const mw = W / 3;
+    meta.forEach(([k, val], i) => {
+      g.text(k, X + i * mw, 36, { size: 6.75, color: quiet });
+      g.text(String(val).slice(0, 48), X + i * mw, 41, { size: 9, bold: true, color: ink, maxWidth: mw - 4 });
     });
-    y += th + 9;
+    y = 52;
 
-    /* Vehicle details, two columns of label / value. */
-    const details = [
-      ['Type', v.type], ['Make', v.make], ['Model', model], ['Variant', v.variant], ['Year', v.year], ['Capacity', v.capacity],
-      ['Registration', v.rego], ['Registration expiry', v.regoExpiry ? fmt(v.regoExpiry) : ''], ['VIN', v.vin], ['Plant number', v.wrdtPlantNo],
-      ['Odometer', v.odometer != null && v.odometer !== '' ? L.fmtKm(v.odometer) : ''],
-      isHours ? ['Engine hours', v.engineHours != null && v.engineHours !== '' ? L.fmtHours(v.engineHours) : 'Not recorded'] : null,
-      ['GPS tracking', tracked ? 'Yes, Netstar' : '']
-    ].filter((d) => d && d[1] != null && String(d[1]).trim() !== '');
-    const half = Math.ceil(details.length / 2), cw = (CONTENT_W - 8) / 2, RH = 6.2;
-    room(10 + half * RH);
-    y = subhead(g, M.l, y, 'Vehicle details') + 1;
-    details.forEach(([k, val], i) => {
-      const col = i < half ? 0 : 1, row = col ? i - half : i;
-      const x = M.l + col * (cw + 8), ry = y + row * RH;
-      g.line(x, ry + RH, x + cw, ry + RH, C.ruleSoft, 0.25);
-      g.text(k, x, ry + 4.3, { size: 7.6, color: C.muted });
-      g.text(String(val), x + cw, ry + 4.3, { size: 7.6, bold: true, color: C.navy, align: 'right' });
-    });
-    y += half * RH + 9;
-
-    /* Compliance and safety, one line each. */
-    const comp = [
-      ['Registration', rego, v.regoExpiry ? `Expires ${fmt(v.regoExpiry)}` : 'No expiry date on file'],
-      ['Scheduled service', svc, [nextBits.length ? `Next due ${nextBits.join(' or ')}` : '', services[0] ? `last done ${fmt(services[0].date)}` : ''].filter(Boolean).join(', ') || '—'],
-      ['First aid kit', firstAid ? { tone: firstAid.tone, word: firstAid.word } : { tone: 'none', word: 'Not recorded' }, firstAid ? `Next check ${fmt(firstAid.k)}` : '—'],
-      ['Fire extinguisher', fireExt ? { tone: fireExt.tone, word: fireExt.word } : { tone: 'none', word: 'Not recorded' }, fireExt ? `Next check ${fmt(fireExt.k)}` : '—'],
-      ['Reported defects', defect, open.length ? defect.detail : 'None outstanding']
-    ];
-    const CC = [{ t: 'Item', w: 46, a: 'left' }, { t: 'Status', w: 32, a: 'left' }, { t: 'Detail', w: CONTENT_W - 78, a: 'left' }];
-    const DW = CONTENT_W - 78 - 5;   // detail column, which wraps
-    const rowH = (det) => Math.max(6.2, g.textHeight(det, { size: 7.6, maxWidth: DW }) + 3.2);
-    room(10 + 6.8 + comp.reduce((n, c) => n + rowH(c[2]), 0));
-    y = subhead(g, M.l, y, 'Compliance and safety', `As at ${fmt(today)}`) + 1;
-    tableHead(g, M.l, y, CONTENT_W, 6.8, CC);
-    y += 6.8;
-    comp.forEach(([item, st, det]) => {
-      const h = rowH(det);
-      g.line(M.l, y + h, M.l + CONTENT_W, y + h, C.ruleSoft, 0.25);
-      g.rect(M.l, y, 1.4, h, TONE[st.tone]);
-      g.text(item, M.l + 4, y + 4.3, { size: 7.8, bold: true, color: C.navy });
-      g.text(st.word, M.l + 48.5, y + 4.3, { size: 7.6, bold: true, color: TONE[st.tone] });
-      g.text(det, M.l + 80.5, y + 4.3, { size: 7.6, color: C.body, maxWidth: DW });
-      y += h;
-    });
-    y += 9;
-
-    /* Recent service history (no costs). */
-    const recent = services.slice(0, 5);
-    room(10 + 6.8 + Math.max(1, recent.length) * 6.2);
-    y = subhead(g, M.l, y, 'Service history', services.length > recent.length ? `Latest ${recent.length} of ${services.length}` : '') + 1;
-    const SC = [{ t: 'Date', w: 26, a: 'left' }, { t: 'Service', w: 70, a: 'left' }, { t: isHours ? 'Odometer / hours' : 'Odometer', w: 38, a: 'left' }, { t: 'Workshop', w: CONTENT_W - 134, a: 'left' }];
-    tableHead(g, M.l, y, CONTENT_W, 6.8, SC);
-    y += 6.8;
-    if (!recent.length) {
-      g.text('No services recorded yet.', M.l + 2.5, y + 4.3, { size: 7.6, italic: true, color: C.muted });
-      y += 6.2;
+    /* The vehicle, with its photo if it has one. */
+    const textW = photo ? W - PH.w - 8 : W;
+    g.text(v.id, X, y + 6, { size: 25.2, bold: true, color: ink });
+    const line2 = [v.year, v.make, f.model].filter(Boolean).join(' ');
+    g.text([line2, v.type].filter(Boolean).join('   ·   '), X, y + 13, { size: 10.1, color: soft, maxWidth: textW });
+    if (v.rego) g.text(`Registration ${v.rego}`, X, y + 19, { size: 9, color: soft });
+    if (photo) {
+      const dims = await imgSize(photo);
+      if (dims) {
+        const px = X + W - PH.w, py = y - 3;
+        try { doc.addImage(photo, 'JPEG', px, py, PH.w, PH.h, undefined, 'FAST'); g.stroke(C.rule); doc.setLineWidth(0.25); doc.rect(px, py, PH.w, PH.h, 'S'); } catch (e) { /* no photo */ }
+      }
     }
-    recent.forEach((x) => {
-      g.line(M.l, y + 6.2, M.l + CONTENT_W, y + 6.2, C.ruleSoft, 0.25);
-      const reading = [x.odometer ? L.fmtKm(x.odometer) : '', x.hours != null && x.hours !== '' ? L.fmtHours(x.hours) : ''].filter(Boolean).join(' · ') || '—';
-      const cut = (str, n) => (str.length > n ? str.slice(0, n - 1) + '…' : str);
-      g.text(fmt(x.date), M.l + 2.5, y + 4.3, { size: 7.6, color: C.navy });
-      g.text(cut(x.type || 'Service', 46), M.l + 28.5, y + 4.3, { size: 7.6, color: C.body });
-      g.text(reading, M.l + 98.5, y + 4.3, { size: 7.6, color: C.body });
-      g.text(cut(x.workshop || '—', 30), M.l + 136.5, y + 4.3, { size: 7.6, color: C.body });
-      y += 6.2;
-    });
-    y += 9;
+    y += photo ? 38 : 28;
 
-    /* Documents held. */
-    if (docs.length) {
-      const shown = docs.slice(0, 12);
-      const rows = Math.ceil(shown.length / 2);
-      room(10 + rows * 6 + (docs.length > shown.length ? 6 : 0));
-      y = subhead(g, M.l, y, 'Documents held', 'Copies available on request') + 1;
-      shown.forEach((d, i) => {
-        const col = i % 2, row = Math.floor(i / 2);
-        const x = M.l + col * (cw + 8), ry = y + row * 6;
-        g.rect(x, ry + 1.6, 1.6, 1.6, C.blue);
-        g.text(String(d.name || 'Document').slice(0, 52), x + 4, ry + 3.4, { size: 7.6, color: C.navy });
-        if (d.category) g.text(String(d.category), x + cw, ry + 3.4, { size: 6.75, color: C.muted, align: 'right' });
+    /* Numbered sections. */
+    let n = 0;
+    const section = (title) => {
+      n += 1;
+      room(16);
+      g.text(`${n}`, X, y, { size: 10.1, bold: true, color: C.blue });
+      g.text(title, X + 7, y, { size: 10.1, bold: true, color: C.blue });
+      y += 3;
+      g.line(X, y, X + W, y, C.rule, 0.3);
+      y += 1;
+    };
+    const RH = 7;
+    // Label / value rows, in two columns.
+    const pairs = (rows) => {
+      const half = Math.ceil(rows.length / 2), cw = (W - 10) / 2;
+      room(half * RH + 6);
+      rows.forEach(([k, val], i) => {
+        const col = i < half ? 0 : 1, r = col ? i - half : i;
+        const x = X + col * (cw + 10), ry = y + r * RH;
+        g.text(k, x, ry + 4.8, { size: 7.6, color: quiet });
+        g.text(String(val), x + 34, ry + 4.8, { size: 7.6, bold: true, color: ink, maxWidth: cw - 34 });
+        g.line(x, ry + RH, x + cw, ry + RH, C.ruleSoft, 0.25);
       });
-      y += rows * 6;
-      if (docs.length > shown.length) { g.text(`and ${docs.length - shown.length} more.`, M.l, y + 3.4, { size: 6.75, italic: true, color: C.muted }); y += 6; }
+      y += half * RH + 9;
+    };
+    // Item / detail / status rows; status in plain words, coloured only when it's a problem.
+    const DW = W - 46 - 34;   // detail column, which wraps
+    const rowH = (detail) => Math.max(RH, g.textHeight(detail, { size: 7.6, maxWidth: DW }) + 3.6);
+    const rows = (list) => {
+      room(list.reduce((t, r) => t + rowH(r[1]), 0) + 6);
+      list.forEach(([item, detail, status, tone]) => {
+        const h = rowH(detail);
+        g.text(item, X, y + 4.8, { size: 7.6, bold: true, color: ink });
+        g.text(detail, X + 46, y + 4.8, { size: 7.6, color: soft, maxWidth: DW });
+        g.text(status, X + W, y + 4.8, { size: 7.6, bold: true, color: tone || ink, align: 'right' });
+        g.line(X, y + h, X + W, y + h, C.ruleSoft, 0.25);
+        y += h;
+      });
+      y += 9;
+    };
+
+    section('Vehicle identification');
+    pairs([
+      ['Plant ID', v.id], ['Type', v.type], ['Make and model', [v.make, f.model].filter(Boolean).join(' ')], ['Year', v.year],
+      ['Registration', v.rego], ['VIN', v.vin], ['Capacity', v.capacity], ['Plant number', v.wrdtPlantNo]
+    ].filter((r) => r[1] != null && String(r[1]).trim() !== ''));
+
+    const regoRows = [];
+    if (f.regoDays != null) {
+      regoRows.push(['Registration', f.regoDays < 0 ? `Expired ${longDate(v.regoExpiry)}` : `Registered until ${longDate(v.regoExpiry)}`,
+        f.regoDays < 0 ? 'Expired' : 'Current', f.regoDays < 0 ? RED : f.regoDays <= 14 ? AMBER : null]);
+    }
+    if (f.insurance) regoRows.push(['Insurance', 'Certificate of currency held', 'On file', null]);
+    if (regoRows.length) { section(f.insurance ? 'Registration and insurance' : 'Registration'); rows(regoRows); }
+
+    const maint = [];
+    if (f.last) maint.push(['Last service', `${longDate(f.last.date)}${f.last.workshop ? `, ${f.last.workshop}` : ''}`, 'Completed', null]);
+    if (f.next.length) maint.push(['Next service', `Due ${f.next.join(' or ')}, whichever comes first`,
+      f.svcState === 'overdue' ? 'Overdue' : f.svcState === 'soon' ? 'Due soon' : 'Scheduled',
+      f.svcState === 'overdue' ? RED : f.svcState === 'soon' ? AMBER : null]);
+    const minor = f.open.length - f.serious;
+    maint.push(['Defects', !f.open.length ? 'No outstanding defects recorded'
+      : f.serious ? `${f.serious} critical or high-priority defect${f.serious === 1 ? '' : 's'} open`
+      : `No safety-critical defects; ${minor} minor item${minor === 1 ? '' : 's'} logged for repair`,
+      f.serious ? 'Open' : 'Clear', f.serious ? RED : null]);
+    section('Maintenance and condition');
+    rows(maint);
+
+    const kit = [];
+    const check = (label, k, d) => kit.push([label, `${d < 0 ? 'Inspection was due' : 'Next inspection due'} ${longDate(k)}`,
+      d < 0 ? 'Overdue' : 'Current', d < 0 ? RED : d <= 14 ? AMBER : null]);
+    if (f.feDays != null) check('Fire extinguisher', v.fireExtNextDue, f.feDays);
+    if (f.faDays != null) check('First aid kit', v.firstAidNextDue, f.faDays);
+    if (kit.length) { section('Safety equipment on board'); rows(kit); }
+
+    if (f.docs.length) {
+      section('Documents available on request');
+      const list = f.docs.slice(0, 12);
+      const half = Math.ceil(list.length / 2), cw = (W - 10) / 2;
+      room(half * 6 + 6);
+      list.forEach((d, i) => {
+        const col = i < half ? 0 : 1, r = col ? i - half : i;
+        const x = X + col * (cw + 10), ry = y + r * 6;
+        g.text(String(d.name || 'Document').slice(0, 56), x, ry + 4.4, { size: 7.6, color: ink });
+        if (d.category) g.text(String(d.category), x + cw, ry + 4.4, { size: 6.75, color: quiet, align: 'right' });
+      });
+      y += half * 6 + (f.docs.length > list.length ? 6 : 0) + 9;
     }
 
-    /* Sign-off, sitting just above the footer of the last page. */
-    if (y > PAGE.h - 20) room(99);
-    g.text(`Prepared by Astrea fleet operations from Astrea Drive records on ${longDate(today)}. Odometer and engine hours are as last recorded.`,
-      M.l, PAGE.h - 16.5, { size: 6.75, color: C.muted, maxWidth: CONTENT_W });
+    /* Authorisation. */
+    room(30);
+    y = Math.max(y + 2, PAGE.h - 24 - 30);
+    g.text('Authorised by', X, y, { size: 7.6, bold: true, color: ink });
+    y += 12;
+    const fw = (W - 3 * 8) / 4;
+    ['Name', 'Position', 'Signature', 'Date'].forEach((k, i) => {
+      const x = X + i * (fw + 8);
+      g.line(x, y, x + fw, y, soft, 0.3);
+      g.text(k, x, y + 4, { size: 6.75, color: quiet });
+    });
+    g.text(`Prepared from Astrea's fleet records on ${longDate(f.today)}. Copies of the documents listed are available on request.`,
+      X, y + 11, { size: 6.75, color: quiet, maxWidth: W });
 
     notify('Writing file…');
-    const filename = `Astrea Vehicle Report — ${v.id}${v.rego ? ' (' + v.rego + ')' : ''}.pdf`;
+    const filename = `Vehicle Compliance Summary — ${v.id}${v.rego ? ' (' + v.rego + ')' : ''}.pdf`;
     await doc.save(filename, { returnPromise: true });
     notify('Done.');
     return filename;
@@ -1759,5 +1763,5 @@ AD.fleetReportPdf = (function () {
     return filename;
   }
 
-  return { generate, generateVehicle };
+  return { generate, generateVehicle, vehicleReportChecks };
 })();

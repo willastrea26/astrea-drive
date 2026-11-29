@@ -99,7 +99,7 @@ AD.views.vehicle = (function () {
         </dl>
         <div class="veh-actions">
           ${isVac ? `<a class="btn btn-secondary" href="#/calendar?view=week&truck=${v.id}">${I.calendar} Schedule</a>` : ''}
-          <button class="btn btn-secondary" data-vehicle-report title="Download a one-page PDF of this vehicle's details and compliance, to send to a client">${I.file} Vehicle report</button>
+          <button class="btn btn-secondary" data-vehicle-report title="A one-page compliance summary of this vehicle to give a client before a job">${I.file} Vehicle report</button>
           <button class="btn btn-primary" data-edit-vehicle>${I.edit} Edit vehicle</button>
         </div>
       </header>
@@ -122,23 +122,7 @@ AD.views.vehicle = (function () {
     el.querySelectorAll('[data-tab]').forEach((b) => b.addEventListener('click', () => { tab = b.dataset.tab; fresh = true; AD.setParams({ tab }); draw(); }));
     el.querySelectorAll('[data-edit-vehicle]').forEach((b) => (b.onclick = () => AD.vehicleForm(v, () => draw())));
     const repBtn = el.querySelector('[data-vehicle-report]');
-    if (repBtn) repBtn.onclick = async () => {
-      if (repBtn.disabled || !AD.fleetReportPdf || !AD.fleetReportPdf.generateVehicle) return;
-      const label = repBtn.innerHTML;
-      repBtn.disabled = true;
-      repBtn.setAttribute('aria-busy', 'true');
-      try {
-        const filename = await AD.fleetReportPdf.generateVehicle(v, (t) => { repBtn.innerHTML = `${I.file} ${esc(t)}`; });
-        AD.ui.toast(`Downloaded ${filename}`);
-      } catch (err) {
-        console.error('Vehicle report failed:', err);
-        AD.ui.toast('Could not create the vehicle report. Check your connection and try again.');
-      } finally {
-        repBtn.disabled = false;
-        repBtn.removeAttribute('aria-busy');
-        repBtn.innerHTML = label;
-      }
-    };
+    if (repBtn) repBtn.onclick = () => openVehicleReport(v);
     const rangeSel = el.querySelector('#rev-range');
     if (rangeSel) rangeSel.onchange = () => { range = rangeSel.value; fresh = true; draw(); };
 
@@ -1328,6 +1312,56 @@ AD.views.vehicle = (function () {
           ${v.notes ? `<section class="section">${sectionHead({ title: 'Notes', level: 3 })}<p style="padding-top:10px">${esc(v.notes)}</p></section>` : ''}
         </aside>
       </div>`;
+  }
+
+  // ---------- Vehicle compliance summary (client PDF) ----------
+  // Asks who it's for (filled in from the vehicle's next booking, if any) and
+  // lists anything worth fixing first, then downloads the PDF.
+  function openVehicleReport(v) {
+    const P = AD.fleetReportPdf;
+    if (!P || !P.generateVehicle) return;
+    const next = (AD.store.all('bookings') || [])
+      .filter((b) => b.truckId === v.id && b.status !== 'cancelled' && Date.parse(b.end) > Date.now())
+      .sort((a, b) => Date.parse(a.start) - Date.parse(b.start))[0];
+    const client = next ? next.client || '' : '';
+    const job = next ? [next.jobNumber, next.jobName].filter(Boolean).join(' · ') : '';
+    const checks = P.vehicleReportChecks ? P.vehicleReportChecks(v) : [];
+    const danger = checks.some((c) => c.level === 'danger');
+    AD.ui.modal({
+      title: 'Vehicle compliance summary',
+      body: `
+        <p class="rep-lede">A one-page summary of ${esc(v.id)} to give a client before a job: identification, registration, maintenance, safety equipment and the documents you can supply. No costs or internal figures.</p>
+        <div class="form-grid">
+          <div class="field"><label for="vr-client">Prepared for</label><input id="vr-client" type="text" maxlength="60" value="${esc(client)}" placeholder="Client (optional)"></div>
+          <div class="field"><label for="vr-job">Job or site</label><input id="vr-job" type="text" maxlength="60" value="${esc(job)}" placeholder="Job number or site (optional)"></div>
+        </div>
+        ${next && (client || job) ? `<p class="help" style="margin-top:8px">Filled in from the booking on ${T.fmtDateTime(next.start)}.</p>` : ''}
+        ${checks.length ? `<div class="note ${danger ? 'note-danger' : 'note-warn'}" style="margin-top:16px"><b>Before you send it</b><ul>${checks.map((c) => `<li>${esc(c.text)}</li>`).join('')}</ul></div>` : ''}
+        <p class="rep-note" id="vr-status" role="status" aria-live="polite"></p>
+        <div class="form-actions">
+          <button type="button" class="btn btn-secondary" data-close>Cancel</button>
+          <button type="button" class="btn btn-primary" id="vr-go">${I.file} Download PDF</button>
+        </div>`,
+      onMount(m, close) {
+        const go = m.querySelector('#vr-go'), status = m.querySelector('#vr-status');
+        go.onclick = async () => {
+          if (go.disabled) return;
+          go.disabled = true;
+          try {
+            const filename = await P.generateVehicle(v, (t) => { status.textContent = t; }, {
+              client: m.querySelector('#vr-client').value.trim(),
+              job: m.querySelector('#vr-job').value.trim()
+            });
+            close();
+            AD.ui.toast(`Downloaded ${filename}`);
+          } catch (err) {
+            console.error('Vehicle compliance summary failed:', err);
+            status.textContent = 'Could not create the PDF. Check your connection and try again.';
+            go.disabled = false;
+          }
+        };
+      }
+    });
   }
 
   // ---------- Costs ----------
