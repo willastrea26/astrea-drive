@@ -99,6 +99,7 @@ AD.views.vehicle = (function () {
         </dl>
         <div class="veh-actions">
           ${isVac ? `<a class="btn btn-secondary" href="#/calendar?view=week&truck=${v.id}">${I.calendar} Schedule</a>` : ''}
+          <button class="btn btn-secondary" data-vehicle-report title="Download a one-page PDF of this vehicle's details and compliance, to send to a client">${I.file} Vehicle report</button>
           <button class="btn btn-primary" data-edit-vehicle>${I.edit} Edit vehicle</button>
         </div>
       </header>
@@ -120,6 +121,24 @@ AD.views.vehicle = (function () {
 
     el.querySelectorAll('[data-tab]').forEach((b) => b.addEventListener('click', () => { tab = b.dataset.tab; fresh = true; AD.setParams({ tab }); draw(); }));
     el.querySelectorAll('[data-edit-vehicle]').forEach((b) => (b.onclick = () => AD.vehicleForm(v, () => draw())));
+    const repBtn = el.querySelector('[data-vehicle-report]');
+    if (repBtn) repBtn.onclick = async () => {
+      if (repBtn.disabled || !AD.fleetReportPdf || !AD.fleetReportPdf.generateVehicle) return;
+      const label = repBtn.innerHTML;
+      repBtn.disabled = true;
+      repBtn.setAttribute('aria-busy', 'true');
+      try {
+        const filename = await AD.fleetReportPdf.generateVehicle(v, (t) => { repBtn.innerHTML = `${I.file} ${esc(t)}`; });
+        AD.ui.toast(`Downloaded ${filename}`);
+      } catch (err) {
+        console.error('Vehicle report failed:', err);
+        AD.ui.toast('Could not create the vehicle report. Check your connection and try again.');
+      } finally {
+        repBtn.disabled = false;
+        repBtn.removeAttribute('aria-busy');
+        repBtn.innerHTML = label;
+      }
+    };
     const rangeSel = el.querySelector('#rev-range');
     if (rangeSel) rangeSel.onchange = () => { range = rangeSel.value; fresh = true; draw(); };
 
