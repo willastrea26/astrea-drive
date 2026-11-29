@@ -1802,6 +1802,15 @@ input[type=text], input[type=number], input[type=date], input[type=datetime-loca
 .ib-text { font-size: 17px; line-height: 1.35; letter-spacing: -0.01em; }
 .ib-text b { font-weight: 700; color: var(--ib-tone); transition: color .45s ease; }
 .ib-sub { font-size: 13px; color: var(--muted); }
+/* Notifications' "Days without new data": each source by its company logo,
+   on a small white tag (some logos are dark lettering), then its day count. */
+.src-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 20px; padding: 2px 0 3px; }
+.src-age { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
+.src-logo { display: inline-grid; place-items: center; height: 24px; padding: 0 8px; background: #fff; border-radius: 6px; }
+.src-logo img { display: block; height: 14px; width: auto; }
+.src-logo.src-bp img { height: 19px; }
+.src-logo.src-netstar img { height: 13px; }
+@media (max-width: 520px) { .src-row { display: grid; grid-template-columns: repeat(2, max-content); gap: 8px 24px; } }
 .ib-go { color: var(--muted); display: grid; place-items: center; }
 .ib-go .ico { width: 18px; height: 18px; }
 .ib-item:hover .ib-go { color: var(--ib-tone); }

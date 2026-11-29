@@ -596,16 +596,22 @@ AD.views.dashboard = (function () {
     const behind = srcs.filter((x) => x.behind);
     // Headline: days since each source last had new data. When one is
     // behind, only the late ones are highlighted so they stand out.
-    const ages = srcs.map((x) => `${esc(x.name)} ${behind.length && !x.behind ? x.age : b(x.age)}`).join(' · ');
+    // Each source shown by its company logo, on a small white tag so the
+    // dark lettering in some of them still reads on the navy card.
+    const LOGO = { WEX: 'wex', BP: 'bp', Linkt: 'linkt', GPS: 'netstar' };
+    const mark = (x) => (LOGO[x.name]
+      ? `<span class="src-logo src-${LOGO[x.name]}"><img src="assets/logos/${LOGO[x.name]}.svg" alt="${x.name === 'GPS' ? 'Netstar GPS' : esc(x.name)}"></span>`
+      : esc(x.name));
+    const ages = srcs.map((x) => `<span class="src-age">${mark(x)}${behind.length && !x.behind ? x.age : b(x.age)}</span>`).join('');
     const newest = 'Newest: ' + srcs.map((x) => `${esc(x.name)} ${short(x.to)}`).join(' · ');
     const linkt = srcs.find((x) => x.name === 'Linkt' && x.period > 45);
     if (behind.length) add(76, 'warn', I.clock,
-      `Days without new data: ${ages}`,
-      `${behind.length === 1 ? `${esc(behind[0].name)} is overdue: ${behind[0].fix}` : `${behind.map((x) => esc(x.name)).join(' and ')} are overdue`} · ${newest}`,
+      `<span class="src-row">${ages}</span>`,
+      `Days without new data · ${behind.length === 1 ? `${esc(behind[0].name)} is overdue: ${behind[0].fix}` : `${behind.map((x) => esc(x.name)).join(' and ')} are overdue`} · ${newest}`,
       (behind.length === 1 && behind[0].href) || '#/cost-sheet');
     else if (srcs.length) add(30, 'good', I.clock,
-      `Days without new data: ${ages}`,
-      `${newest} · all within their usual cycle${linkt ? ` (Linkt statements cover ${Math.round(linkt.period / 30)} months)` : ''}`,
+      `<span class="src-row">${ages}</span>`,
+      `Days without new data · all within their usual cycle · ${newest}${linkt ? ` (Linkt statements cover ${Math.round(linkt.period / 30)} months)` : ''}`,
       '#/cost-sheet');
 
     if (!out.length) add(20, 'good', I.checkCircle, 'Nothing needs your attention',
