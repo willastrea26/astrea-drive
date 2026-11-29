@@ -244,6 +244,21 @@ AD.views['cost-sheet'] = (function () {
       : tollState === 'ready' ? '<small class="cs-delta">No Linkt statement imported yet</small>'
       : `<small class="cs-delta" data-toll-progress>${tollProgressText()}</small>`;
     const pctOf = (n) => (spend ? (n / spend) * 100 : 0);
+
+    // Fuel share card: how the fuel splits between the two card providers,
+    // by their logos. Shares add to 100%; hover for the dollars.
+    const byCard = fuelByCard((r) => r.date >= start && r.date <= end);
+    const cardTotal = byCard.wex + byCard.bp;
+    let cardSplit = '';
+    if (cardTotal > 0) {
+      const wexPct = Math.round((byCard.wex / cardTotal) * 100);
+      const parts = [
+        { key: 'wex', name: 'WEX', amt: byCard.wex, pct: byCard.bp > 0 ? wexPct : 100 },
+        { key: 'bp', name: 'BP', amt: byCard.bp, pct: byCard.wex > 0 ? 100 - wexPct : 100 }
+      ].filter((p) => p.amt > 0).sort((a, c) => c.amt - a.amt);
+      cardSplit = `<div class="cs-card-split" aria-label="Fuel by card">${parts.map((p) =>
+        `<span class="cs-card" title="${p.name}: ${L.fmtAUD(p.amt)} of ${L.fmtAUD(cardTotal)} fuel"><span class="src-logo src-${p.key}"><img src="assets/logos/${p.key}.svg" alt="${p.name}"></span><b>${p.pct}%</b></span>`).join('')}</div>`;
+    }
     const sliceFoot = (amt, avgAmt) => !spend ? '<small class="cs-delta">Nothing recorded</small>'
       : `<small class="cs-delta">${L.fmtAUD(amt)} of ${L.fmtAUD(spend)}${haveBaseline && avgSpend ? ` · ${Math.round((avgAmt / avgSpend) * 100)}% avg` : ''}</small>`;
 
@@ -282,7 +297,7 @@ AD.views['cost-sheet'] = (function () {
 
       <div class="cs-kpis" style="--cs-kpi-n:${5 + (restOfYearMonths.length ? 1 : 0)}" role="group" aria-label="This ${cfg.label} against the average ${cfg.label}">
         ${kpi('Total spend', L.fmtAUD(spend), `<small class="cs-delta">${spend ? 'Fuel, tolls, servicing and repairs' : 'Nothing recorded'}</small>${yearForecastNote(curYear)}`, 'spend')}
-        ${kpi('Fuel share', `${Math.round(pctOf(fuelNow))}%`, sliceFoot(fuelNow, avgFuel), 'fuel')}
+        ${kpi('Fuel share', `${Math.round(pctOf(fuelNow))}%`, sliceFoot(fuelNow, avgFuel) + cardSplit, 'fuel')}
         ${kpi('Toll share', haveTolls ? `${Math.round(pctOf(tollNow))}%` : '—', tollFoot || sliceFoot(tollNow, avgToll), 'toll')}
         ${kpi('Planned servicing share', `${Math.round(pctOf(planned))}%`, sliceFoot(planned, avgPlanned), 'planned')}
         ${kpi('Unplanned share', `${Math.round(share)}%`, shareFoot, 'unplanned')}

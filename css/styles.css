@@ -1485,7 +1485,7 @@ input[type=text], input[type=number], input[type=date], input[type=datetime-loca
 .cs-kpis + .viz-card { margin-bottom: 28px; }
 .cs-kpi {
   --cs-tone: var(--mint);
-  min-width: 0; display: grid; gap: 4px; padding: 16px;
+  min-width: 0; display: grid; gap: 4px; padding: 16px; align-content: start;
   border: 1px solid var(--rule); border-top: 4px solid var(--cs-tone); border-radius: var(--r-lg);
   background: var(--paper); box-shadow: var(--shadow-1);
   transition: transform .15s ease, box-shadow .15s ease, border-color .15s ease;
@@ -1494,6 +1494,11 @@ input[type=text], input[type=number], input[type=date], input[type=datetime-loca
 .cs-kpi > span { color: var(--ink-2); font-size: 13px; font-weight: 700; }
 .cs-kpi strong { color: var(--ink); font-size: 28px; line-height: 1.1; font-variant-numeric: tabular-nums; }
 .cs-delta { color: var(--muted); font-size: 12px; }
+/* Fuel share card: WEX / BP split by logo (logo tags styled with .src-logo) */
+.cs-card-split { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; margin-top: 6px; }
+.cs-card { display: inline-flex; align-items: center; gap: 7px; font-size: 14px; color: var(--ink); white-space: nowrap; }
+.cs-card b { font-weight: 700; font-variant-numeric: tabular-nums; }
+.cs-card .src-logo { height: 22px; padding: 0 7px; }
 /* Total spend: this year's forecast, violet like the forecast on the chart */
 .cs-year-forecast { color: var(--violet); cursor: default; }
 .cs-year-forecast b { font-weight: 700; }
