@@ -5,12 +5,35 @@ AD.views.dashboard = (function () {
   const { esc, stateBadge, bookingBadge, scheduleBadge, pageHeader, sectionHead, dash, relTime, detailsSnapshot, detailsRestore } = AD.ui;
   const L = AD.logic, T = AD.time, I = AD.icons;
   const LIST_MAX = 5;
-  const FIRST_NAME_BY_EMAIL = {
-    'd.macwhinney@astrea.com.au': 'Dale',
+  // First name for the greeting, by who's signed in. Keyed by a hash of the
+  // lower-cased email rather than the address itself, because this file is
+  // served publicly with the app. To add someone, run
+  // AD.views.dashboard.emailKey('name@astrea.com.au') in the browser console and add a line.
+  // Anyone not listed is greeted as Will, as before.
+  const FIRST_NAME_BY_EMAIL_KEY = {
+    '841r35dnkj': 'Will',
+    '1pjh6j3r0z5': 'Ben',
+    'qmxivutpqh': 'Zac',
+    '1ru9nkn1ttu': 'Dale',
+    'ceoetx7wx1': 'Will',   // the shared estimating mailbox
   };
+  // cyrb53: a small, fast, non-reversible string hash (base 36).
+  function emailKey(str) {
+    let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+    for (let i = 0, ch; i < str.length; i++) {
+      ch = str.charCodeAt(i);
+      h1 = Math.imul(h1 ^ ch, 2654435761);
+      h2 = Math.imul(h2 ^ ch, 1597334677);
+    }
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507);
+    h1 ^= Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507);
+    h2 ^= Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
+  }
   function firstName() {
-    const email = (AD.currentUserEmail || '').toLowerCase();
-    return FIRST_NAME_BY_EMAIL[email] || 'Will';
+    const email = (AD.currentUserEmail || '').trim().toLowerCase();
+    return (email && FIRST_NAME_BY_EMAIL_KEY[emailKey(email)]) || 'Will';
   }
 
   /** "Telematic inputs" row text — which GPS pull this was and what it brought in. */
@@ -1461,5 +1484,5 @@ AD.views.dashboard = (function () {
     return `<span class="t2">${cancelled ? '' : `<span class="flag flag-amber">Site location required</span>`}${b.address ? ` <span class="${strike}">${esc(b.address)} (not located)</span>` : ''}</span>`;
   }
 
-  return { title: 'Fleet overview', render, refresh: () => root && draw(), destroy: () => { stopInsights(); root = null; } };
+  return { title: 'Fleet overview', render, refresh: () => root && draw(), destroy: () => { stopInsights(); root = null; }, emailKey };
 })();
