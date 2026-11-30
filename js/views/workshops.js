@@ -192,6 +192,7 @@ AD.views.workshops = (function () {
             <div class="field full wf-geo">
               <label class="check"><input type="checkbox" id="wf-geo" ${cur.geofenceEnabled !== false ? 'checked' : ''}> Mark vehicles <b>In workshop</b> automatically when their GPS shows them parked here for 30 minutes</label>
               <div class="wf-radius"><label for="wf-radius">Geofence radius</label><input id="wf-radius" type="number" min="${RADIUS.min}" max="${RADIUS.max}" step="10" value="${Number(cur.geofenceRadius) || RADIUS.def}"><span>metres</span></div>
+              <p class="help">Changes apply at the next GPS check, every 15 minutes. A vehicle that GPS marked here and is now outside the area (pin moved, smaller radius, or geofence off) goes back to its previous status; anything set by hand is left alone.</p>
             </div>
           </div>
           <p class="field-error" id="wf-err" role="alert"></p>
@@ -286,10 +287,20 @@ AD.views.workshops = (function () {
   async function setArchived(w, on) {
     if (!w) return false;
     if (on) {
+      // What happens to vehicles marked at it: the GPS check releases the ones
+      // it marked itself (no enabled geofence holds them any more), while
+      // anything set by hand is left alone, as the geofence rules always do.
       const here = onSite(w.id);
+      const byGps = here.filter((v) => v.statusSource === 'geofence');
+      const byHand = here.filter((v) => v.statusSource !== 'geofence');
+      const ids = (list) => list.map((v) => esc(v.id)).join(', ');
+      const notes = [
+        byGps.length ? `${ids(byGps)} ${byGps.length === 1 ? 'was' : 'were'} marked here by GPS and will go back to ${byGps.length === 1 ? 'its' : 'their'} previous status at the next check (within 15 minutes).` : '',
+        byHand.length ? `${ids(byHand)} ${byHand.length === 1 ? 'was' : 'were'} marked here by hand and ${byHand.length === 1 ? 'keeps' : 'keep'} that status until changed.` : ''
+      ].filter(Boolean);
       const ok = await AD.ui.confirm({
         title: 'Archive workshop?',
-        message: `<b>${esc(w.name)}</b> moves to Archived. It drops out of the booking and vehicle-status lists, and GPS stops marking vehicles “In workshop” there. Nothing is deleted, and you can restore it any time.${here.length ? `<br><br>${here.length} vehicle${here.length === 1 ? ' is' : 's are'} marked at it now (${here.map((v) => esc(v.id)).join(', ')}). ${here.length === 1 ? 'It keeps' : 'They keep'} that status until changed.` : ''}`,
+        message: `<b>${esc(w.name)}</b> moves to Archived. It drops out of the booking and vehicle-status lists, and GPS stops marking vehicles “In workshop” there. Nothing is deleted, and you can restore it any time.${notes.length ? `<br><br>${notes.join('<br>')}` : ''}`,
         confirmText: 'Archive'
       });
       if (!ok) return false;
