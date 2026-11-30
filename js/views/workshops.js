@@ -94,7 +94,8 @@ AD.views.workshops = (function () {
   function popupHtml(w) {
     const here = onSite(w.id);
     return `<div class="wk-pop">
-      <b>${esc(w.name)}</b>${w.archived ? ' <span class="muted">(archived)</span>' : ''}<br>
+      <b>${esc(w.name)}</b><br>
+      ${w.archived ? `<span class="muted">${esc(archivedLine(w))}</span><br>` : ''}
       <span class="muted">${esc(w.address)}</span><br>
       ${badge(CAT_LABEL[w.category] || w.category, CAT_BADGE[w.category] || 'grey muted')}
       ${here.length
@@ -140,15 +141,17 @@ AD.views.workshops = (function () {
     const archived = view === 'archived';
     root.querySelector('#wk-body').innerHTML = list.map((w) => {
       const here = onSite(w.id);
-      const geo = w.lat == null ? '<span class="t2">No map pin</span>' : '';
+      const geo = archived ? `<span class="t2">${esc(archivedLine(w))}</span>` : w.lat == null ? '<span class="t2">No map pin</span>' : '';
       return `<tr class="${w.lat != null ? 'link ' : ''}${archived ? 'wk-archived' : ''}" data-open="${esc(w.id)}">
         <td><span class="id">${esc(w.name)}</span>${geo}</td>
         <td class="col-opt">${badge(CAT_LABEL[w.category] || w.category, CAT_BADGE[w.category] || 'grey muted')}</td>
         <td class="col-opt col-wide">${w.address ? esc(w.address) : dash}</td>
         <td>${here.length ? `<span class="flag flag-amber">${here.length} · ${here.map((v) => esc(v.id)).join(', ')}</span>` : dash}</td>
         <td class="wk-act">
-          ${archived ? `<button type="button" class="btn btn-ghost btn-sm" data-restore="${esc(w.id)}">Restore</button>` : ''}
           <button type="button" class="btn btn-ghost btn-sm" data-edit="${esc(w.id)}" aria-label="Edit ${esc(w.name)}">${I.edit} Edit</button>
+          ${archived
+            ? `<button type="button" class="btn btn-secondary btn-sm" data-restore="${esc(w.id)}">Restore</button>`
+            : `<button type="button" class="btn btn-ghost btn-sm" data-archive="${esc(w.id)}" aria-label="Archive ${esc(w.name)}">Archive</button>`}
         </td>
       </tr>`;
     }).join('') || `<tr><td colspan="5" class="empty">${archived ? 'No archived workshops.' : 'No workshops in this category.'}</td></tr>`;
@@ -164,7 +167,8 @@ AD.views.workshops = (function () {
       };
     });
     root.querySelectorAll('[data-edit]').forEach((b) => (b.onclick = () => openForm(AD.store.get('workshops', b.dataset.edit))));
-    root.querySelectorAll('[data-restore]').forEach((b) => (b.onclick = () => setArchived(AD.store.get('workshops', b.dataset.restore), false)));
+    root.querySelectorAll('[data-restore]').forEach((b) => (b.onclick = () => restore(AD.store.get('workshops', b.dataset.restore))));
+    root.querySelectorAll('[data-archive]').forEach((b) => (b.onclick = () => archiveForm(AD.store.get('workshops', b.dataset.archive))));
   }
 
   /* -------------------------------------------------------------- edit form */
@@ -245,7 +249,7 @@ AD.views.workshops = (function () {
         m.querySelector('#wf-cat').onchange = drawPin;
 
         const arch = m.querySelector('#wf-archive');
-        if (arch) arch.onclick = async () => { if (await setArchived(cur, !cur.archived)) close(); };
+        if (arch) arch.onclick = () => { if (cur.archived) { close(); restore(cur); } else archiveForm(cur); };
 
         form.onsubmit = async (e) => {
           e.preventDefault();
@@ -283,40 +287,99 @@ AD.views.workshops = (function () {
     });
   }
 
-  /** Archive (or restore) a workshop. Returns true when it was saved. */
-  async function setArchived(w, on) {
-    if (!w) return false;
-    if (on) {
-      // What happens to vehicles marked at it: the GPS check releases the ones
-      // it marked itself (no enabled geofence holds them any more), while
-      // anything set by hand is left alone, as the geofence rules always do.
-      const here = onSite(w.id);
-      const byGps = here.filter((v) => v.statusSource === 'geofence');
-      const byHand = here.filter((v) => v.statusSource !== 'geofence');
-      const ids = (list) => list.map((v) => esc(v.id)).join(', ');
-      const notes = [
-        byGps.length ? `${ids(byGps)} ${byGps.length === 1 ? 'was' : 'were'} marked here by GPS and will go back to ${byGps.length === 1 ? 'its' : 'their'} previous status at the next check (within 15 minutes).` : '',
-        byHand.length ? `${ids(byHand)} ${byHand.length === 1 ? 'was' : 'were'} marked here by hand and ${byHand.length === 1 ? 'keeps' : 'keep'} that status until changed.` : ''
-      ].filter(Boolean);
-      const ok = await AD.ui.confirm({
-        title: 'Archive workshop?',
-        message: `<b>${esc(w.name)}</b> moves to Archived. It drops out of the booking and vehicle-status lists, and GPS stops marking vehicles “In workshop” there. Nothing is deleted, and you can restore it any time.${notes.length ? `<br><br>${notes.join('<br>')}` : ''}`,
-        confirmText: 'Archive'
-      });
-      if (!ok) return false;
-    }
+  /* ---------------------------------------------------------- archive / restore */
+
+  const REASONS = ['No longer needed', 'Poor quality of work', 'Too slow to turn vehicles around', 'Too expensive', 'Closed down or moved', 'Replaced by another workshop', 'Other'];
+  const missingColumns = (ex) => /archiv/i.test(String((ex && (ex.message || ex.details || ex.hint)) || ''));
+  const longDate = (iso) => (iso ? new Date(iso).toLocaleDateString('en-AU', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Australia/Sydney' }) : '');
+
+  /** "Archived 30 Nov 2026 · Too expensive — quoted double" for the list and popups. */
+  function archivedLine(w) {
+    return [w.archivedAt ? `Archived ${longDate(w.archivedAt)}` : 'Archived', w.archivedReason || ''].filter(Boolean).join(' · ');
+  }
+
+  /** Ask why, then archive. The reason is kept on the workshop and in the Activity log. */
+  function archiveForm(w) {
+    if (!w) return;
+    // What happens to vehicles marked at it: the GPS check releases the ones
+    // it marked itself (no enabled geofence holds them any more), while
+    // anything set by hand is left alone, as the geofence rules always do.
+    const here = onSite(w.id);
+    const byGps = here.filter((v) => v.statusSource === 'geofence');
+    const byHand = here.filter((v) => v.statusSource !== 'geofence');
+    const ids = (list) => list.map((v) => esc(v.id)).join(', ');
+    const notes = [
+      byGps.length ? `${ids(byGps)} ${byGps.length === 1 ? 'was' : 'were'} marked here by GPS and will go back to ${byGps.length === 1 ? 'its' : 'their'} previous status at the next check (within 15 minutes).` : '',
+      byHand.length ? `${ids(byHand)} ${byHand.length === 1 ? 'was' : 'were'} marked here by hand and ${byHand.length === 1 ? 'keeps' : 'keep'} that status until changed.` : ''
+    ].filter(Boolean);
+
+    AD.ui.modal({
+      title: `Archive ${w.name}`,
+      body: `
+        <form id="wa-form" novalidate>
+          <p class="rep-lede">It moves to Archived: out of the booking and vehicle-status lists, and GPS stops marking vehicles “In workshop” there. Nothing is deleted, and you can restore it any time.</p>
+          <div class="form-grid">
+            <div class="field full"><label for="wa-reason">Reason</label>
+              <select id="wa-reason" name="reason" required>
+                <option value="">Choose a reason</option>
+                ${REASONS.map((r) => `<option value="${esc(r)}">${esc(r)}</option>`).join('')}
+              </select></div>
+            <div class="field full"><label for="wa-details">Details <span class="muted" id="wa-opt">(optional)</span></label>
+              <textarea id="wa-details" name="details" rows="3" maxlength="300" placeholder="e.g. Quoted double the others for a vac pump rebuild"></textarea></div>
+          </div>
+          ${notes.length ? `<div class="note" style="margin-top:14px">${notes.join('<br>')}</div>` : ''}
+          <p class="field-error" id="wa-err" role="alert"></p>
+          <div class="form-actions">
+            <button type="button" class="btn btn-secondary" data-close>Cancel</button>
+            <button type="submit" class="btn btn-primary">Archive workshop</button>
+          </div>
+        </form>`,
+      onMount(m, close) {
+        const form = m.querySelector('#wa-form'), err = m.querySelector('#wa-err');
+        const reason = form.elements.reason, details = form.elements.details;
+        reason.onchange = () => { err.textContent = ''; m.querySelector('#wa-opt').textContent = reason.value === 'Other' ? '(required for Other)' : '(optional)'; };
+        details.oninput = () => { err.textContent = ''; };
+        form.onsubmit = async (e) => {
+          e.preventDefault();
+          err.textContent = '';
+          const why = reason.value, more = details.value.trim();
+          if (!why) { err.textContent = 'Choose a reason.'; reason.focus(); return; }
+          if (why === 'Other' && !more) { err.textContent = 'Add a few words on why.'; details.focus(); return; }
+          const text = why === 'Other' ? more : more ? `${why}: ${more}` : why;
+          const btn = form.querySelector('[type=submit]');
+          btn.disabled = true;
+          try {
+            await AD.store.update('workshops', w.id, { archived: true, geofenceEnabled: false, archivedReason: text, archivedAt: new Date().toISOString() });
+          } catch (ex) {
+            console.error('Workshop archive failed:', ex);
+            err.textContent = missingColumns(ex)
+              ? 'Archiving needs a one-off database update first: run supabase/update-workshops-archive.sql in the Supabase SQL Editor.'
+              : 'Could not archive the workshop. Check your connection and try again.';
+            btn.disabled = false;
+            return;
+          }
+          await AD.store.log(`Workshop archived: ${w.name} (${text})`);
+          close();
+          AD.ui.toast(`Archived ${w.name}`);
+          update();
+        };
+      }
+    });
+  }
+
+  /** Bring an archived workshop back into use. */
+  async function restore(w) {
+    if (!w) return;
     try {
-      await AD.store.update('workshops', w.id, on ? { archived: true, geofenceEnabled: false } : { archived: false, geofenceEnabled: w.lat != null && w.lng != null });
+      await AD.store.update('workshops', w.id, { archived: false, geofenceEnabled: w.lat != null && w.lng != null, archivedReason: '', archivedAt: null });
     } catch (ex) {
-      console.error('Workshop archive failed:', ex);
-      const missing = /archived/i.test(String((ex && (ex.message || ex.details)) || ''));
-      AD.ui.toast(missing ? 'Archiving needs a one-off database update: run supabase/update-workshops-archive.sql in Supabase.' : 'Could not save the change. Please try again.', 'error');
-      return false;
+      console.error('Workshop restore failed:', ex);
+      AD.ui.toast(missingColumns(ex) ? 'Run supabase/update-workshops-archive.sql in Supabase, then try again.' : 'Could not restore the workshop. Please try again.', 'error');
+      return;
     }
-    await AD.store.log(`Workshop ${on ? 'archived' : 'restored'}: ${w.name}`);
-    AD.ui.toast(on ? `Archived ${w.name}` : `Restored ${w.name}`);
+    await AD.store.log(`Workshop restored: ${w.name}`);
+    AD.ui.toast(`Restored ${w.name}`);
     update();
-    return true;
   }
 
   function destroy() {
