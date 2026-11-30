@@ -185,9 +185,15 @@ AD.views.workshops = (function () {
       body: `
         <form id="wk-form" novalidate>
           <div class="form-grid">
-            <div class="field full"><label for="wf-name">Workshop name</label><input id="wf-name" name="name" type="text" maxlength="80" required value="${esc(cur.name)}"></div>
+            <div class="field"><label for="wf-name">Workshop name</label><input id="wf-name" name="name" type="text" maxlength="80" required value="${esc(cur.name)}"></div>
             <div class="field"><label for="wf-cat">Works on</label><select id="wf-cat" name="category">${CATS.map(([k, l]) => `<option value="${k}"${cur.category === k ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select></div>
-            <div class="field"><label for="wf-addr">Address</label><input id="wf-addr" name="address" type="text" maxlength="160" value="${esc(cur.address || '')}" placeholder="Street, suburb, state"></div>
+            <div class="field full"><label for="wf-addr">Address</label>
+              <div class="wf-addr">
+                <input id="wf-addr" name="address" type="text" maxlength="160" value="${esc(cur.address || '')}" placeholder="Street number and name, suburb, state" autocomplete="off">
+                <button type="button" class="btn btn-secondary" id="wf-find">${I.pin} Find on map</button>
+              </div>
+              <p class="help" id="wf-find-msg" role="status" aria-live="polite"></p>
+            </div>
             <div class="field full">
               <label>Location on the map</label>
               <div class="wf-map" id="wf-map" aria-label="Click to place the workshop"></div>
@@ -248,6 +254,41 @@ AD.views.workshops = (function () {
         radius.oninput = () => { if (circle) circle.setRadius(radiusVal()); };
         m.querySelector('#wf-cat').onchange = drawPin;
 
+        // Address lookup: drop the pin where the typed address is. Lookups
+        // often match only the street or suburb (that's how Tepco Road once
+        // landed in Terrey Hills village), so say how close it got and ask
+        // for the pin to be dragged onto the yard when it isn't exact.
+        const addrIn = m.querySelector('#wf-addr'), findBtn = m.querySelector('#wf-find'), findMsg = m.querySelector('#wf-find-msg');
+        let lookedUp = addrIn.value.trim();
+        const find = async () => {
+          const q = addrIn.value.trim();
+          if (q.length < 5) { findMsg.textContent = 'Type the street address first.'; addrIn.focus(); return; }
+          lookedUp = q;
+          findBtn.disabled = true;
+          findMsg.textContent = 'Looking up the address…';
+          const hit = await geocode(q);
+          findBtn.disabled = false;
+          if (addrIn.value.trim() !== q) return;   // typed on since; leave it
+          if (!hit) {
+            findMsg.textContent = hit === null
+              ? 'Couldn’t find that address. Check the spelling, or click the map to place the pin yourself.'
+              : 'The address search isn’t reachable right now. Click the map to place the pin yourself.';
+            return;
+          }
+          pin = { lat: hit.lat, lng: hit.lng };
+          drawPin();
+          if (fmap) fmap.setView([pin.lat, pin.lng], hit.level === 'exact' ? 17 : hit.level === 'street' ? 16 : 14, { animate: true });
+          findMsg.innerHTML = hit.level === 'exact'
+            ? `${I.check} Found it. Check the pin sits on the yard where vehicles park, and drag it if not.`
+            : hit.level === 'street'
+              ? `${I.alert} Found the street but not the exact number. Drag the pin onto the workshop’s yard.`
+              : `${I.alert} Only found the suburb, so the pin is in the middle of it. Drag it onto the workshop’s yard.`;
+        };
+        findBtn.onclick = find;
+        addrIn.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); find(); } };
+        // Leaving the field with a new address finds it, but never moves a pin that's already placed.
+        addrIn.onchange = () => { if (!pin && addrIn.value.trim() && addrIn.value.trim() !== lookedUp) find(); };
+
         const arch = m.querySelector('#wf-archive');
         if (arch) arch.onclick = () => { if (cur.archived) { close(); restore(cur); } else archiveForm(cur); };
 
@@ -285,6 +326,28 @@ AD.views.workshops = (function () {
       },
       onClose() { if (fmap) { fmap.remove(); fmap = null; } }
     });
+  }
+
+  /**
+   * Look an Australian address up on OpenStreetMap's Nominatim (free, no key;
+   * the map tiles already come from OpenStreetMap data). Only the typed
+   * address is sent. Returns { lat, lng, level } where level is 'exact',
+   * 'street' or 'area'; null if nothing matched; undefined if the service
+   * couldn't be reached. One lookup per click, within Nominatim's usage policy.
+   */
+  async function geocode(q) {
+    try {
+      const url = 'https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=1&countrycodes=au&q=' + encodeURIComponent(q);
+      const res = await fetch(url, { headers: { 'Accept-Language': 'en-AU' }, signal: AbortSignal.timeout(12000) });
+      if (!res.ok) return undefined;
+      const hit = (await res.json())[0];
+      if (!hit) return null;
+      const a = hit.address || {};
+      const kind = String(hit.addresstype || hit.type || '');
+      const level = a.house_number || /^(house|building|commercial|industrial|retail|office|yes)$/.test(kind) ? 'exact'
+        : a.road || /^(road|street|residential|service|tertiary|secondary|primary|unclassified)$/.test(kind) ? 'street' : 'area';
+      return { lat: +Number(hit.lat).toFixed(6), lng: +Number(hit.lon).toFixed(6), level };
+    } catch (e) { return undefined; }
   }
 
   /* ---------------------------------------------------------- archive / restore */

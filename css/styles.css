@@ -602,6 +602,10 @@ a.chip.status-chip { text-decoration: none; color: var(--ink); }
 .wk-pin-archived { opacity: .7; }
 .wk-arch-note { margin: -4px 0 12px; }
 .wf-map { height: 300px; border-radius: var(--r); border: 1px solid var(--rule-strong); overflow: hidden; position: relative; background: #eef1f4; cursor: crosshair; }
+.wf-addr { display: flex; gap: 8px; align-items: stretch; }
+.wf-addr input { flex: 1; min-width: 0; }
+.wf-addr .btn { white-space: nowrap; }
+#wf-find-msg:empty { display: none; }
 .wf-geo { display: flex; flex-direction: column; gap: 10px; }
 .wf-radius { display: flex; align-items: center; gap: 10px; font-size: 14px; color: var(--ink-2); }
 .wf-radius label { margin: 0; font-weight: 600; }
