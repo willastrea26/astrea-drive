@@ -466,11 +466,14 @@ AD.logic = (function () {
   // first aid / fire extinguisher registers, which also skip trailers).
   const WORKSHOP_CATEGORY = { Ute: 'ute', Car: 'ute', Van: 'ute', 'Vac truck': 'heavy', 'Tipper truck': 'heavy', Excavator: 'excavator' };
 
-  /** Workshops relevant to a vehicle type: its own category plus any 'all' (own-yard) locations. */
-  function workshopsFor(type) {
+  /** Workshops relevant to a vehicle type: its own category plus any 'all' (own-yard) locations.
+      Archived workshops are left out, except `keepId` (one a vehicle is already linked to). */
+  function workshopsFor(type, keepId) {
     const cat = WORKSHOP_CATEGORY[type];
     if (!cat) return [];
-    return S().all('workshops').filter((w) => w.category === cat || w.category === 'all').sort((a, b) => a.name.localeCompare(b.name));
+    return S().all('workshops')
+      .filter((w) => (w.category === cat || w.category === 'all') && (!w.archived || w.id === keepId))
+      .sort((a, b) => a.name.localeCompare(b.name));
   }
 
   /** Vehicles currently parked at a given workshop (status set with a linked workshop). */

@@ -594,6 +594,19 @@ a.chip.status-chip { text-decoration: none; color: var(--ink); }
 .wk-pin svg { filter: drop-shadow(0 1px 1px rgba(0,0,0,.35)); }
 .wk-pin-sm { opacity: .92; }
 .wk-pin-badge { position: absolute; top: -4px; right: -6px; background: var(--red); color: #fff; font-size: 11px; font-weight: 700; line-height: 1; padding: 3px 5px; border-radius: 999px; border: 2px solid #fff; }
+/* Workshops: edit / archive */
+.wk-table .wk-act { width: 1%; white-space: nowrap; text-align: right; }
+.wk-table .wk-act .btn + .btn { margin-left: 4px; }
+.wk-table tr.wk-archived td:not(.wk-act) { color: var(--muted); }
+.wk-table tr.wk-archived .id { color: var(--ink-2); }
+.wk-pin-archived { opacity: .7; }
+.wk-arch-note { margin: -4px 0 12px; }
+.wf-map { height: 300px; border-radius: var(--r); border: 1px solid var(--rule-strong); overflow: hidden; position: relative; background: #eef1f4; cursor: crosshair; }
+.wf-geo { display: flex; flex-direction: column; gap: 10px; }
+.wf-radius { display: flex; align-items: center; gap: 10px; font-size: 14px; color: var(--ink-2); }
+.wf-radius label { margin: 0; font-weight: 600; }
+.wf-radius input { width: 96px; }
+.wf-radius input:disabled { opacity: .5; }
 .wk-pop { font-size: 14px; }
 
 /* ============ Photo picker + lightbox (defects, extendable to other forms) ============ */

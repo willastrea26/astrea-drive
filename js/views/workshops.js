@@ -1,18 +1,25 @@
-/* Workshops & repairers: directory + map of external service locations */
+/* Workshops & repairers: directory + map. Workshops are added, edited,
+   archived and restored here (no longer seeded by SQL alone). An archived
+   workshop is kept, not deleted: it leaves the booking and vehicle-status
+   pickers and its GPS geofence is switched off, and it can be restored. */
 AD.views = AD.views || {};
 
 AD.views.workshops = (function () {
   const { esc, pageHeader, badge, dash } = AD.ui;
-  let root = null, map = null, cat = '';
+  const I = AD.icons, L = AD.logic;
+  let root = null, map = null, cat = '', view = 'current';
   let markers = [];
 
-  const CAT_LABEL = { ute: 'Utes, cars & vans', heavy: 'Vac trucks & tippers', excavator: 'Excavators', all: 'All vehicle types' };
+  const CATS = [['heavy', 'Vac trucks & tippers'], ['ute', 'Utes, cars & vans'], ['excavator', 'Excavators'], ['all', 'All vehicle types']];
+  const CAT_LABEL = Object.fromEntries(CATS);
   const CAT_BADGE = { ute: 'blue', heavy: 'amber', excavator: 'violet', all: 'green' };
   const CAT_COLOR = { ute: '#3b7dc9', heavy: '#d9781f', excavator: '#8a6fd8', all: '#2f9e6e' };
+  const RADIUS = { min: 50, max: 1000, def: 150 };
 
-  function render(el) {
+  function render(el, params) {
     root = el;
     cat = '';
+    view = params && params.view === 'archived' ? 'archived' : 'current';
     draw();
   }
 
@@ -20,39 +27,48 @@ AD.views.workshops = (function () {
     return AD.store.all('vehicles').filter((v) => v.status === 'In workshop' && v.workshopId === id);
   }
 
+  const all = () => AD.store.all('workshops').slice().sort((a, b) => a.name.localeCompare(b.name));
   function shops() {
-    const all = AD.store.all('workshops').slice().sort((a, b) => a.name.localeCompare(b.name));
-    return cat ? all.filter((w) => w.category === cat || w.category === 'all') : all;
+    const list = all().filter((w) => (view === 'archived' ? !!w.archived : !w.archived));
+    return cat ? list.filter((w) => w.category === cat || w.category === 'all') : list;
   }
 
+  /** The page shell, built once; update() fills in everything that changes. */
   function draw() {
-    const total = AD.store.all('workshops').length;
-    const parked = AD.store.all('vehicles').filter((v) => v.status === 'In workshop' && v.workshopId);
-
     root.innerHTML = `
       ${pageHeader({
         title: 'Workshops & repairers',
-        sub: `${total} location${total === 1 ? '' : 's'}${parked.length ? ' · ' + parked.length + ' vehicle' + (parked.length === 1 ? '' : 's') + ' at a workshop now' : ''}`
+        sub: '<span id="wk-sub"></span>',
+        actions: `<button type="button" class="btn btn-primary" id="wk-add">${I.plus} Add workshop</button>`
       })}
       <div class="toolbar">
+        <div class="seg" role="group" aria-label="Show">
+          <button type="button" data-view="current"></button>
+          <button type="button" data-view="archived"></button>
+        </div>
         <select id="wk-cat" aria-label="Vehicle category">
           <option value="">All categories</option>
-          <option value="ute">Utes, cars &amp; vans</option>
-          <option value="heavy">Vac trucks &amp; tippers</option>
-          <option value="excavator">Excavators</option>
+          ${CATS.filter(([k]) => k !== 'all').map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('')}
         </select>
         <span class="count" id="wk-count"></span>
       </div>
+      <p class="help wk-arch-note" id="wk-arch-note" hidden>Workshops you no longer use. They're kept with their history, but left out of bookings, vehicle status and GPS. Restore one to use it again.</p>
       <section class="section"><div class="wk-map" id="wk-map" aria-label="Map of workshop locations"></div></section>
       <section class="section">
-        <div class="table-wrap"><table class="data">
-          <thead><tr><th>Workshop</th><th class="col-opt">Category</th><th class="col-opt col-wide">Address</th><th>Vehicles here now</th></tr></thead>
+        <div class="table-wrap"><table class="data wk-table">
+          <thead><tr><th>Workshop</th><th class="col-opt">Category</th><th class="col-opt col-wide">Address</th><th>Vehicles here now</th><th class="wk-act"><span class="sr-only">Actions</span></th></tr></thead>
           <tbody id="wk-body"></tbody>
         </table></div>
       </section>`;
 
+    root.querySelector('#wk-add').onclick = () => openForm(null);
     root.querySelector('#wk-cat').value = cat;
     root.querySelector('#wk-cat').onchange = (e) => { cat = e.target.value; update(); };
+    root.querySelectorAll('[data-view]').forEach((b) => (b.onclick = () => {
+      view = b.dataset.view;
+      if (AD.setParams) AD.setParams({ view: view === 'archived' ? 'archived' : null });
+      update();
+    }));
 
     initMap();
     update();
@@ -64,9 +80,9 @@ AD.views.workshops = (function () {
     if (map) setTimeout(() => map && map.invalidateSize(), 60);
   }
 
-  function pinIcon(color, count) {
+  function pinIcon(color, count, muted) {
     return window.L.divIcon({
-      className: 'wk-pin',
+      className: 'wk-pin' + (muted ? ' wk-pin-archived' : ''),
       html: `<div class="wk-pin-inner">
         <svg viewBox="0 0 24 24" width="30" height="30"><path d="M12 22s-7-6.4-7-12a7 7 0 0 1 14 0c0 5.6-7 12-7 12z" fill="${color}" stroke="#fff" stroke-width="1.5"/><circle cx="12" cy="10" r="3" fill="#fff"/></svg>
         ${count ? `<span class="wk-pin-badge">${count}</span>` : ''}
@@ -78,7 +94,7 @@ AD.views.workshops = (function () {
   function popupHtml(w) {
     const here = onSite(w.id);
     return `<div class="wk-pop">
-      <b>${esc(w.name)}</b><br>
+      <b>${esc(w.name)}</b>${w.archived ? ' <span class="muted">(archived)</span>' : ''}<br>
       <span class="muted">${esc(w.address)}</span><br>
       ${badge(CAT_LABEL[w.category] || w.category, CAT_BADGE[w.category] || 'grey muted')}
       ${here.length
@@ -88,6 +104,17 @@ AD.views.workshops = (function () {
   }
 
   function update() {
+    if (!root) return;
+    const everything = all();
+    const nCur = everything.filter((w) => !w.archived).length, nArch = everything.length - nCur;
+    const parked = AD.store.all('vehicles').filter((v) => v.status === 'In workshop' && v.workshopId);
+    root.querySelector('#wk-sub').textContent = `${nCur} in use${nArch ? ` · ${nArch} archived` : ''}${parked.length ? ' · ' + parked.length + ' vehicle' + (parked.length === 1 ? '' : 's') + ' at a workshop now' : ''}`;
+    const segs = root.querySelectorAll('[data-view]');
+    segs[0].textContent = `In use (${nCur})`;
+    segs[1].textContent = `Archived (${nArch})`;
+    segs.forEach((b) => { b.classList.toggle('on', b.dataset.view === view); b.setAttribute('aria-pressed', String(b.dataset.view === view)); });
+    root.querySelector('#wk-arch-note').hidden = view !== 'archived';
+
     const list = shops();
     root.querySelector('#wk-count').textContent = `${list.length} location${list.length === 1 ? '' : 's'}`;
 
@@ -98,7 +125,7 @@ AD.views.workshops = (function () {
       list.forEach((w) => {
         if (w.lat == null || w.lng == null) return;
         const here = onSite(w.id);
-        const m = window.L.marker([w.lat, w.lng], { icon: pinIcon(CAT_COLOR[w.category] || '#6b7280', here.length) });
+        const m = window.L.marker([w.lat, w.lng], { icon: pinIcon(w.archived ? '#8a94a3' : CAT_COLOR[w.category] || '#6b7280', here.length, w.archived) });
         m.bindPopup(popupHtml(w));
         m._wid = w.id;
         m.addTo(map);
@@ -110,18 +137,25 @@ AD.views.workshops = (function () {
       else map.fitBounds(AD.maps.AU_BOUNDS, { animate: false });
     }
 
+    const archived = view === 'archived';
     root.querySelector('#wk-body').innerHTML = list.map((w) => {
       const here = onSite(w.id);
-      return `<tr${w.lat != null ? ` class="link" data-open="${w.id}"` : ''}>
-        <td><span class="id">${esc(w.name)}</span></td>
+      const geo = w.lat == null ? '<span class="t2">No map pin</span>' : '';
+      return `<tr class="${w.lat != null ? 'link ' : ''}${archived ? 'wk-archived' : ''}" data-open="${esc(w.id)}">
+        <td><span class="id">${esc(w.name)}</span>${geo}</td>
         <td class="col-opt">${badge(CAT_LABEL[w.category] || w.category, CAT_BADGE[w.category] || 'grey muted')}</td>
         <td class="col-opt col-wide">${w.address ? esc(w.address) : dash}</td>
         <td>${here.length ? `<span class="flag flag-amber">${here.length} · ${here.map((v) => esc(v.id)).join(', ')}</span>` : dash}</td>
+        <td class="wk-act">
+          ${archived ? `<button type="button" class="btn btn-ghost btn-sm" data-restore="${esc(w.id)}">Restore</button>` : ''}
+          <button type="button" class="btn btn-ghost btn-sm" data-edit="${esc(w.id)}" aria-label="Edit ${esc(w.name)}">${I.edit} Edit</button>
+        </td>
       </tr>`;
-    }).join('') || '<tr><td colspan="4" class="empty">No workshops in this category.</td></tr>';
+    }).join('') || `<tr><td colspan="5" class="empty">${archived ? 'No archived workshops.' : 'No workshops in this category.'}</td></tr>`;
 
     root.querySelectorAll('[data-open]').forEach((tr) => {
-      tr.onclick = () => {
+      tr.onclick = (e) => {
+        if (e.target.closest('button')) return;
         const w = AD.store.get('workshops', tr.dataset.open);
         if (!w || w.lat == null || !map) return;
         map.setView([w.lat, w.lng], 14, { animate: false });
@@ -129,6 +163,149 @@ AD.views.workshops = (function () {
         if (m) m.openPopup();
       };
     });
+    root.querySelectorAll('[data-edit]').forEach((b) => (b.onclick = () => openForm(AD.store.get('workshops', b.dataset.edit))));
+    root.querySelectorAll('[data-restore]').forEach((b) => (b.onclick = () => setArchived(AD.store.get('workshops', b.dataset.restore), false)));
+  }
+
+  /* -------------------------------------------------------------- edit form */
+
+  function openForm(w) {
+    const isNew = !w;
+    const cur = w || { name: '', category: 'heavy', address: '', lat: null, lng: null, geofenceRadius: RADIUS.def, geofenceEnabled: true };
+    let pin = cur.lat != null && cur.lng != null ? { lat: Number(cur.lat), lng: Number(cur.lng) } : null;
+    let fmap = null, marker = null, circle = null;
+
+    AD.ui.modal({
+      title: isNew ? 'Add workshop' : `Edit ${cur.name}`,
+      wide: true,
+      body: `
+        <form id="wk-form" novalidate>
+          <div class="form-grid">
+            <div class="field full"><label for="wf-name">Workshop name</label><input id="wf-name" name="name" type="text" maxlength="80" required value="${esc(cur.name)}"></div>
+            <div class="field"><label for="wf-cat">Works on</label><select id="wf-cat" name="category">${CATS.map(([k, l]) => `<option value="${k}"${cur.category === k ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select></div>
+            <div class="field"><label for="wf-addr">Address</label><input id="wf-addr" name="address" type="text" maxlength="160" value="${esc(cur.address || '')}" placeholder="Street, suburb, state"></div>
+            <div class="field full">
+              <label>Location on the map</label>
+              <div class="wf-map" id="wf-map" aria-label="Click to place the workshop"></div>
+              <p class="help" id="wf-pin-help"></p>
+            </div>
+            <div class="field full wf-geo">
+              <label class="check"><input type="checkbox" id="wf-geo" ${cur.geofenceEnabled !== false ? 'checked' : ''}> Mark vehicles <b>In workshop</b> automatically when their GPS shows them parked here for 30 minutes</label>
+              <div class="wf-radius"><label for="wf-radius">Geofence radius</label><input id="wf-radius" type="number" min="${RADIUS.min}" max="${RADIUS.max}" step="10" value="${Number(cur.geofenceRadius) || RADIUS.def}"><span>metres</span></div>
+            </div>
+          </div>
+          <p class="field-error" id="wf-err" role="alert"></p>
+          <div class="form-actions">
+            ${isNew ? '' : `<button type="button" class="btn btn-ghost left" id="wf-archive">${cur.archived ? 'Restore workshop' : 'Archive workshop'}</button>`}
+            <button type="button" class="btn btn-secondary" data-close>Cancel</button>
+            <button type="submit" class="btn btn-primary">${isNew ? 'Add workshop' : 'Save changes'}</button>
+          </div>
+        </form>`,
+      onMount(m, close) {
+        const form = m.querySelector('#wk-form');
+        const help = m.querySelector('#wf-pin-help');
+        const geo = m.querySelector('#wf-geo'), radius = m.querySelector('#wf-radius');
+        const err = m.querySelector('#wf-err');
+        const radiusVal = () => Math.min(RADIUS.max, Math.max(RADIUS.min, Math.round(Number(radius.value) || RADIUS.def)));
+
+        const sayPin = () => {
+          help.innerHTML = pin
+            ? `${I.pin} Pinned at ${pin.lat.toFixed(5)}, ${pin.lng.toFixed(5)}. Drag the pin, or click elsewhere, to move it onto the yard. <button type="button" class="btn btn-link" id="wf-clear">Remove pin</button>`
+            : `${I.pin} Click the map to drop a pin on the workshop's yard. The geofence circles this pin, so put it where vehicles park.`;
+          const clr = help.querySelector('#wf-clear');
+          if (clr) clr.onclick = () => { pin = null; drawPin(); };
+          radius.disabled = !geo.checked;
+        };
+        const drawPin = () => {
+          if (!fmap) { sayPin(); return; }
+          if (marker) { fmap.removeLayer(marker); marker = null; }
+          if (circle) { fmap.removeLayer(circle); circle = null; }
+          if (pin) {
+            const colour = CAT_COLOR[m.querySelector('#wf-cat').value] || '#6b7280';
+            if (geo.checked) circle = window.L.circle([pin.lat, pin.lng], { radius: radiusVal(), color: colour, weight: 1.5, fillOpacity: 0.12 }).addTo(fmap);
+            marker = window.L.marker([pin.lat, pin.lng], { draggable: true, icon: pinIcon(colour, 0) }).addTo(fmap);
+            marker.on('drag', (e) => { const p = e.target.getLatLng(); if (circle) circle.setLatLng(p); });
+            marker.on('dragend', (e) => { const p = e.target.getLatLng(); pin = { lat: +p.lat.toFixed(6), lng: +p.lng.toFixed(6) }; sayPin(); });
+          }
+          sayPin();
+        };
+
+        const mapEl = m.querySelector('#wf-map');
+        fmap = AD.maps.create(mapEl, mapEl, { scrollWheelZoom: true });
+        if (fmap) {
+          if (pin) fmap.setView([pin.lat, pin.lng], 16, { animate: false });
+          else fmap.setView([-33.8, 151.0], 10, { animate: false });   // Sydney
+          fmap.on('click', (e) => { pin = { lat: +e.latlng.lat.toFixed(6), lng: +e.latlng.lng.toFixed(6) }; drawPin(); });
+          setTimeout(() => fmap && fmap.invalidateSize(), 120);
+        }
+        drawPin();
+        geo.onchange = drawPin;
+        radius.oninput = () => { if (circle) circle.setRadius(radiusVal()); };
+        m.querySelector('#wf-cat').onchange = drawPin;
+
+        const arch = m.querySelector('#wf-archive');
+        if (arch) arch.onclick = async () => { if (await setArchived(cur, !cur.archived)) close(); };
+
+        form.onsubmit = async (e) => {
+          e.preventDefault();
+          err.textContent = '';
+          const name = form.elements.name.value.trim();
+          if (!name) { err.textContent = 'Give the workshop a name.'; form.elements.name.focus(); return; }
+          const clash = all().find((x) => x.name.trim().toLowerCase() === name.toLowerCase() && (!w || x.id !== w.id));
+          if (clash) { err.textContent = `There's already a workshop called ${clash.name}${clash.archived ? ' (archived)' : ''}.`; return; }
+          const row = {
+            name,
+            category: form.elements.category.value,
+            address: form.elements.address.value.trim(),
+            lat: pin ? pin.lat : null,
+            lng: pin ? pin.lng : null,
+            geofenceRadius: radiusVal(),
+            geofenceEnabled: !!(geo.checked && pin && !cur.archived)
+          };
+          const btn = form.querySelector('[type=submit]');
+          btn.disabled = true;
+          try {
+            if (isNew) await AD.store.insert('workshops', row, 'wsp');
+            else await AD.store.update('workshops', w.id, row);
+            await AD.store.log(`Workshop ${isNew ? 'added' : 'updated'}: ${name}`);
+            close();
+            AD.ui.toast(isNew ? `Added ${name}` : `Saved ${name}`);
+            update();
+          } catch (ex) {
+            console.error('Workshop save failed:', ex);
+            err.textContent = 'Could not save the workshop. Check your connection and try again.';
+            btn.disabled = false;
+          }
+        };
+      },
+      onClose() { if (fmap) { fmap.remove(); fmap = null; } }
+    });
+  }
+
+  /** Archive (or restore) a workshop. Returns true when it was saved. */
+  async function setArchived(w, on) {
+    if (!w) return false;
+    if (on) {
+      const here = onSite(w.id);
+      const ok = await AD.ui.confirm({
+        title: 'Archive workshop?',
+        message: `<b>${esc(w.name)}</b> moves to Archived. It drops out of the booking and vehicle-status lists, and GPS stops marking vehicles “In workshop” there. Nothing is deleted, and you can restore it any time.${here.length ? `<br><br>${here.length} vehicle${here.length === 1 ? ' is' : 's are'} marked at it now (${here.map((v) => esc(v.id)).join(', ')}). ${here.length === 1 ? 'It keeps' : 'They keep'} that status until changed.` : ''}`,
+        confirmText: 'Archive'
+      });
+      if (!ok) return false;
+    }
+    try {
+      await AD.store.update('workshops', w.id, on ? { archived: true, geofenceEnabled: false } : { archived: false, geofenceEnabled: w.lat != null && w.lng != null });
+    } catch (ex) {
+      console.error('Workshop archive failed:', ex);
+      const missing = /archived/i.test(String((ex && (ex.message || ex.details)) || ''));
+      AD.ui.toast(missing ? 'Archiving needs a one-off database update: run supabase/update-workshops-archive.sql in Supabase.' : 'Could not save the change. Please try again.', 'error');
+      return false;
+    }
+    await AD.store.log(`Workshop ${on ? 'archived' : 'restored'}: ${w.name}`);
+    AD.ui.toast(on ? `Archived ${w.name}` : `Restored ${w.name}`);
+    update();
+    return true;
   }
 
   function destroy() {

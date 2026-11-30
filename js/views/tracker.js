@@ -263,7 +263,7 @@ AD.views.tracker = (function () {
 
     // Static, always-on layer of all saved repairer/workshop locations.
     wsGroup = window.L.layerGroup().addTo(map);
-    AD.store.all('workshops').filter((w) => w.lat != null && w.lng != null).forEach((w) => {
+    AD.store.all('workshops').filter((w) => !w.archived && w.lat != null && w.lng != null).forEach((w) => {
       const m = window.L.marker([w.lat, w.lng], { icon: wsIcon(0), keyboard: false, zIndexOffset: -1000 });
       m._wid = w.id;
       m._w = w;

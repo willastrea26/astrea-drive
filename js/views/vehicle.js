@@ -1304,7 +1304,7 @@ AD.views.vehicle = (function () {
               <div class="field"><label for="status-in">Status</label><select id="status-in" name="status">${options(AD.VEHICLE_STATUSES, v.status)}</select></div>
               <div class="field" id="wk-field" style="${v.status === 'In workshop' ? '' : 'display:none'}">
                 <label for="wk-in">Workshop</label>
-                <select id="wk-in" name="workshopId">${options(L.workshopsFor(v.type).map((w) => [w.id, w.name]), v.workshopId || '', 'Not specified')}</select>
+                <select id="wk-in" name="workshopId">${options(L.workshopsFor(v.type, v.workshopId).map((w) => [w.id, w.name]), v.workshopId || '', 'Not specified')}</select>
               </div>
               <button class="btn btn-secondary" type="submit">Save</button>
             </form>
