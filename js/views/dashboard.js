@@ -244,7 +244,7 @@ AD.views.dashboard = (function () {
    * band only ever carries live facts; `weight` decides what leads, and the
    * closing "all clear" lines guarantee it is never empty.
    */
-  function facts({ vehicles, vac, svc, rego, defects, today }) {
+  function facts({ vehicles, vac, svc, rego, defects, today, extra = [] }) {
     const out = [];
     const add = (weight, tone, icon, text, sub, href) => out.push({ weight, tone, icon, text, sub, href });
     const b = (x) => `<b>${x}</b>`;
@@ -387,13 +387,10 @@ AD.views.dashboard = (function () {
       try { cards = model.fuelCardCoverage(); } catch (e) { cards = []; }
       const recentGap = cards.flatMap((c) => c.gaps.filter((gp) => gp.to >= T.addDays(today, -120)).map((gp) => ({ card: c.card, ...gp })))
         .sort((a, c) => c.to.localeCompare(a.to))[0];
-      const stale = cards.filter((c) => T.daysBetween(c.to, today) > 45).sort((a, c) => a.to.localeCompare(c.to))[0];
+      // (How long since the newest data is the Latest data card's job.)
       if (recentGap) add(62, 'warn', I.receipt,
         `${b(esc(recentGap.card.toUpperCase()))} has no fuel between ${b(T.fmtKey(recentGap.from))} and ${b(T.fmtKey(recentGap.to))}`,
         'Probably a statement that hasn’t been imported · fuel costs read low until it is', '#/cost-sheet');
-      else if (stale) add(62, 'warn', I.receipt,
-        `No ${b(esc(stale.card.toUpperCase()))} fuel imported since ${b(T.fmtKey(stale.to))}`,
-        'Import the latest statement to keep fuel costs current', '#/cost-sheet');
 
       // Driven on GPS with no fuel on its own card: its fuel is going elsewhere.
       // Same test as the Fleet Report (14+ days measured, 300+ km).
@@ -465,14 +462,17 @@ AD.views.dashboard = (function () {
     if (!critical.length) add(23, 'good', I.checkCircle,
       'No critical defects are open', `${defects.length} open at lower priorities`, '#/defects?status=open');
 
-    return out.sort((a, b2) => b2.weight - a.weight).slice(0, 10);
+    // Plus the day-to-day alerts from notices() (bookings, licences, checks, GPS).
+    extra.forEach((x) => out.push(x));
+    return out.sort((a, b2) => b2.weight - a.weight).slice(0, 12);
   }
 
-  /* --------------------------------------------------------------- notifications
-   * Specific things to act on today, or that just happened — where Fleet
-   * insights reads patterns and money. Same rules: every check stays silent
-   * when it has nothing, `weight` decides what leads, and the closing "Data
-   * up to" card means the band is never empty.
+  /* ------------------------------------------------------------ alerts + data
+   * Day-to-day alerts (bookings that can't go ahead, double bookings,
+   * licences and safety checks due, workshop arrivals, a failed GPS sync),
+   * returned as `actions` to join Fleet insights' rotation; and `data`, the
+   * Latest data card: days since each source last had new data. Every check
+   * stays silent when it has nothing, and `weight` decides what leads.
    */
   function notices({ vehicles, rego, defects, today }) {
     const out = [];
@@ -528,25 +528,9 @@ AD.views.dashboard = (function () {
         `${n === 1 ? 'From' : `Soonest: ${esc(who)},`} ${T.fmtDateTime(x.start)}`, dayHref(x.start));
     }
 
-    // ---- new critical / high defects (reported in the last two days, still open)
-    const newDefects = defects.filter((d) => (d.priority === 'Critical' || d.priority === 'High')
-      && d.reportedDate && T.daysBetween(String(d.reportedDate).slice(0, 10), today) <= 2)
-      .sort((a, c) => (a.priority === c.priority ? String(c.reportedDate).localeCompare(String(a.reportedDate)) : a.priority === 'Critical' ? -1 : 1));
-    if (newDefects.length) {
-      const d = newDefects[0], crit = newDefects.some((x) => x.priority === 'Critical');
-      add(crit ? 97 : 88, crit ? 'critical' : 'warn', I.alert,
-        newDefects.length === 1 ? `New ${d.priority.toLowerCase()} defect on ${b(esc(d.vehicleId))}` : `${b(newDefects.length)} new critical or high defects`,
-        newDefects.length === 1 ? `${esc(String(d.description || '').slice(0, 70))}${d.reportedBy ? ` · reported by ${esc(d.reportedBy)}` : ''}` : few(newDefects.map((x) => x.vehicleId)),
-        '#/defects?status=open');
-    }
+    // (Registrations and open critical defects are already in Fleet insights.)
 
     // ---- due this week
-    const regoWeek = rego.filter((x) => x.r.days >= 0 && x.r.days <= WEEK);   // expired ones are in Fleet insights
-    if (regoWeek.length) add(84, 'warn', I.file,
-      regoWeek.length === 1 ? `${b(esc(regoWeek[0].v.id))}’s registration ${expires(regoWeek[0].r.days)}` : `${b(regoWeek.length)} registrations expire this week`,
-      regoWeek.length === 1 ? T.fmtKey(regoWeek[0].v.regoExpiry) : `${few(regoWeek.map((x) => x.v.id))} · soonest ${T.fmtKey(regoWeek[0].v.regoExpiry)}`,
-      '#/fleet?flag=rego');
-
     const lic = [];
     (AD.store.all('employees') || []).forEach((e) => {
       const m = e.licenceExpiries && typeof e.licenceExpiries === 'object' ? e.licenceExpiries : {};
@@ -628,19 +612,20 @@ AD.views.dashboard = (function () {
     const ages = srcs.map((x) => `<span class="src-age">${mark(x)}${behind.length && !x.behind ? x.age : b(x.age)}</span>`).join('');
     const newest = 'Newest: ' + srcs.map((x) => `${esc(x.name)} ${short(x.to)}`).join(' · ');
     const linkt = srcs.find((x) => x.name === 'Linkt' && x.period > 45);
-    if (behind.length) add(76, 'warn', I.clock,
-      `<span class="src-row">${ages}</span>`,
-      `Days without new data · ${behind.length === 1 ? `${esc(behind[0].name)} is overdue: ${behind[0].fix}` : `${behind.map((x) => esc(x.name)).join(' and ')} are overdue`} · ${newest}`,
-      (behind.length === 1 && behind[0].href) || '#/cost-sheet');
-    else if (srcs.length) add(30, 'good', I.clock,
-      `<span class="src-row">${ages}</span>`,
-      `Days without new data · all within their usual cycle · ${newest}${linkt ? ` (Linkt statements cover ${Math.round(linkt.period / 30)} months)` : ''}`,
-      '#/cost-sheet');
+    // The data card stands on its own as the Latest data card; everything
+    // else above joins Fleet insights' rotation.
+    const data = behind.length
+      ? { weight: 76, tone: 'warn', icon: I.clock, text: `<span class="src-row">${ages}</span>`,
+          sub: `Days without new data · ${behind.length === 1 ? `${esc(behind[0].name)} is overdue: ${behind[0].fix}` : `${behind.map((x) => esc(x.name)).join(' and ')} are overdue`} · ${newest}`,
+          href: (behind.length === 1 && behind[0].href) || '#/cost-sheet' }
+      : srcs.length
+        ? { weight: 30, tone: 'good', icon: I.clock, text: `<span class="src-row">${ages}</span>`,
+            sub: `Days without new data · all within their usual cycle · ${newest}${linkt ? ` (Linkt statements cover ${Math.round(linkt.period / 30)} months)` : ''}`,
+            href: '#/cost-sheet' }
+        : { weight: 0, tone: 'info', icon: I.clock, text: 'No data imported yet',
+            sub: 'Fuel cards, Linkt statements and GPS appear here once they come in', href: '#/cost-sheet' };
 
-    if (!out.length) add(20, 'good', I.checkCircle, 'Nothing needs your attention',
-      'No booking clashes, new defects or expiries this week', '#/calendar');
-
-    return out.sort((a, c) => c.weight - a.weight).slice(0, 10);
+    return { data, actions: out };
   }
 
   /** A rotating band: Fleet insights, or Notifications (same card, own rotation). */
@@ -1045,11 +1030,13 @@ AD.views.dashboard = (function () {
     // A background refresh (the 45s poll) rebuilds this whole block — don't
     // let it silently snap shut a "View as table" someone just opened.
     const openDetails = detailsSnapshot(el);
+    // Day-to-day alerts join Fleet insights; the data card stands alone.
+    const alerts = notices({ vehicles, rego, defects, today });
 
     el.innerHTML = `
       <div class="ib-pair">
-        ${insightsBand(facts({ vehicles, vac, svc, rego, defects, today }))}
-        ${insightsBand(notices({ vehicles, rego, defects, today }), { key: 'notices', label: 'Notifications', icon: I.bell })}
+        ${insightsBand(facts({ vehicles, vac, svc, rego, defects, today, extra: alerts.actions }))}
+        ${insightsBand([alerts.data], { key: 'notices', label: 'Latest data', icon: I.clock })}
       </div>
 
       <div class="strip" role="group" aria-label="Fleet summary">
