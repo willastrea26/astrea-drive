@@ -497,8 +497,8 @@ AD.fleetReportPdf = (function () {
     const inc = [
       ['Fuel', cm.fuel, S.fuel, cardsLine, false],
       ['Tolls', cm.toll, S.toll, tollLine, !data.tollsLoaded],
-      ['Servicing', cm.planned, S.planned, `${cm.svcCount || 0} service${cm.svcCount === 1 ? '' : 's'} recorded in Astrea Drive`, false],
-      ['Repairs', cm.unplanned, S.unplanned, `${cm.defCount || 0} defect${cm.defCount === 1 ? '' : 's'} resolved with a cost recorded`, false]
+      ['Planned', cm.planned, S.planned, `${cm.svcCount || 0} service${cm.svcCount === 1 ? '' : 's'}${cm.costCount ? ` and ${cm.costCount} invoice, rego or insurance cost${cm.costCount === 1 ? '' : 's'}` : ''} recorded in Astrea Drive`, false],
+      ['Repairs', cm.unplanned, S.unplanned, `${cm.defCount || 0} defect${cm.defCount === 1 ? '' : 's'} resolved with a cost recorded${cm.repairCostCount ? `, plus ${cm.repairCostCount} repair invoice${cm.repairCostCount === 1 ? '' : 's'}` : ''}`, false]
     ];
     // Amounts are in the bar above; this says where each one comes from.
     inc.forEach(([label, , col, note, warn]) => {
@@ -852,7 +852,7 @@ AD.fleetReportPdf = (function () {
       ['Total spend',          data.curMonth.total,     prev.total,     data.avgMonth,      'money'],
       ['Fuel',                 data.curMonth.fuel,      prev.fuel,      avgFuel,            'money'],
       [data.tollsNotIn ? 'Tolls (Linkt) - not in yet' : 'Tolls (Linkt)', data.tollsNotIn ? null : data.curMonth.toll, prev.toll, avgToll, 'money'],
-      ['Planned servicing',    data.curMonth.planned,   prev.planned,   avgPlanned,         'money'],
+      ['Planned costs',        data.curMonth.planned,   prev.planned,   avgPlanned,         'money'],
       ['Unplanned repairs',    data.curMonth.unplanned, prev.unplanned, avgUnplan,          'money'],
       ['Jobs recorded',        data.curMonth.svcCount + data.curMonth.defCount,
                                prev.svcCount + prev.defCount, avgJobs,                      'int'],
@@ -925,7 +925,7 @@ AD.fleetReportPdf = (function () {
         y += 8.4;
       });
       let lx = M.l + 62;
-      [['Fuel', S.fuel], ['Tolls', S.toll], ['Servicing', S.planned], ['Repairs', S.unplanned]].forEach(([lab, col]) => {
+      [['Fuel', S.fuel], ['Tolls', S.toll], ['Planned', S.planned], ['Repairs', S.unplanned]].forEach(([lab, col]) => {
         g.rect(lx, y - 1.4, 2.4, 2.4, col);
         g.text(lab, lx + 3.6, y + 0.6, { size: 6.8, color: C.muted });
         lx += 20;

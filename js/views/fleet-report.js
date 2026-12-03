@@ -126,6 +126,12 @@ AD.fleetReport = (function () {
       .map((r) => ({ date: r.date ? String(r.date).slice(0, 10) : '', cost: Number(r.amount) || 0 }))
       .filter((r) => r.date && r.date <= reportEnd);
     const tollThrough = tollRows.reduce((m, r) => { const e = String(r.periodEnd || r.date || '').slice(0, 10); return e > m ? e : m; }, '');
+    // Costs recorded per vehicle (imported invoices, rego, insurance) — the same
+    // rows and buckets the Cost sheet uses: repairs are unplanned, everything
+    // else planned. Fuel and Tolls entered by hand are left to the imports.
+    const vcosts = (AD.store.all('vehicle_costs') || [])
+      .map((c) => ({ vehicleId: c.vehicleId, date: c.date ? String(c.date).slice(0, 10) : '', cost: cost(c.amount), category: c.category || 'Other' }))
+      .filter((c) => c.date && c.date <= reportEnd && c.cost > 0 && c.category !== 'Fuel' && c.category !== 'Tolls');
     // The Cost sheet's own forecast and usage figures, so report and app agree.
     const model = AD.views && AD.views['cost-sheet'] && AD.views['cost-sheet'].model;
 
@@ -135,13 +141,16 @@ AD.fleetReport = (function () {
       const svc = services.filter((s) => within(s.date));
       const def = resolved.filter((d) => within(d.resolvedDate));
       const fl  = fuel.filter((f) => within(f.date));
+      const vc  = vcosts.filter((c) => within(c.date));
+      const vcRep = vc.filter((c) => c.category === 'Repairs');
       const r = {
-        planned:   svc.reduce((t, s) => t + cost(s.cost), 0),
-        unplanned: def.reduce((t, d) => t + cost(d.cost), 0),
+        planned:   svc.reduce((t, s) => t + cost(s.cost), 0) + vc.filter((c) => c.category !== 'Repairs').reduce((t, c) => t + c.cost, 0),
+        unplanned: def.reduce((t, d) => t + cost(d.cost), 0) + vcRep.reduce((t, c) => t + c.cost, 0),
         fuel:      fl.reduce((t, f) => t + f.cost, 0),
         toll:      tolls.filter((x) => within(x.date)).reduce((t, x) => t + x.cost, 0),
         litres:    fl.filter((f) => L.isFuelPurchase(f)).reduce((t, f) => t + f.litres, 0),   // fuel litres, not AdBlue
-        fuelCount: fl.length, svcCount: svc.length, defCount: def.length
+        fuelCount: fl.length, svcCount: svc.length, defCount: def.length,
+        costCount: vc.length - vcRep.length, repairCostCount: vcRep.length
       };
       r.total = r.planned + r.unplanned + r.fuel + r.toll;
       return r;
@@ -247,6 +256,7 @@ AD.fleetReport = (function () {
     services.filter((s) => inPeriod(s.date))
       .forEach((s) => tallyMonth(s.vehicleId, 'planned', cost(s.cost)));
     defResolvedMonth.forEach((d) => tallyMonth(d.vehicleId, 'unplanned', cost(d.cost)));
+    vcosts.filter((c) => inPeriod(c.date)).forEach((c) => tallyMonth(c.vehicleId, c.category === 'Repairs' ? 'unplanned' : 'planned', c.cost));
     fuel.filter((f) => inPeriod(f.date)).forEach((f) => tallyMonth(f.vehicleId, 'fuel', f.cost));
     const tollsByVeh = L.tollsByVehicle ? L.tollsByVehicle() : new Map();
     tollsByVeh.forEach((rows, id) => rows.forEach((r) => {
@@ -673,7 +683,7 @@ AD.fleetReport = (function () {
     const curMonthName = data.period.name;
     const cm = data.curMonth;
     const yf = data.yearForecast;
-    const split = ([['Fuel', cm.fuel], ['Tolls', cm.toll], ['Servicing', cm.planned], ['Repairs', cm.unplanned]]
+    const split = ([['Fuel', cm.fuel], ['Tolls', cm.toll], ['Planned', cm.planned], ['Repairs', cm.unplanned]]
       .filter(([, n]) => n > 0.5).map(([l, n]) => `${l} ${aud(n)}`).join(' · ') || 'Nothing recorded')
       + (data.tollsLoaded ? '' : ' · Linkt tolls could not be loaded, so they are NOT included — generate again');
 

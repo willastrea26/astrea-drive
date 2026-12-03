@@ -82,7 +82,29 @@ AD.views['cost-sheet'] = (function () {
       .map((s) => ({ vehicleId: s.vehicleId, date: s.date, cost: Number(s.cost || 0), odometer: s.odometer, hours: s.hours, kind: 'Service' }));
     const defects = AD.store.all('defects').filter((d) => d.status === 'Resolved' && d.resolvedDate)
       .map((d) => ({ vehicleId: d.vehicleId, date: d.resolvedDate, cost: Number(d.cost || 0), kind: 'Defect' }));
-    return services.concat(defects);
+    return services.concat(defects, vehicleCostRows());
+  }
+
+  /**
+   * Costs recorded per vehicle (vehicle_costs): imported invoices and quotes,
+   * and rego, insurance and other costs added by hand. Servicing and tyres sit
+   * with planned servicing and repairs with unplanned, so they count wherever
+   * those do. Registration, insurance, finance and other costs are planned too,
+   * but flagged `lump`: they're paid once a year or so, so the forecast leaves
+   * them out rather than spreading one bill across every month, and running
+   * cost per km/hour (Cost vs usage) leaves them out as ownership costs.
+   * Fuel and Tolls entered by hand are left out here: the fuel and toll lines
+   * come from the fuel-card and Linkt imports, which carry their own coverage
+   * dates. (They still show on the vehicle's own Costs tab.)
+   */
+  function vehicleCostRows() {
+    return (AD.store.all('vehicle_costs') || [])
+      .filter((c) => c.date && Number(c.amount) > 0 && c.category !== 'Fuel' && c.category !== 'Tolls')
+      .map((c) => ({
+        vehicleId: c.vehicleId, date: String(c.date).slice(0, 10), cost: Number(c.amount),
+        kind: c.category === 'Repairs' ? 'Defect' : 'Service',
+        lump: !['Servicing', 'Tyres', 'Repairs'].includes(c.category)
+      }));
   }
 
   const rowsBetween = (from, to) => allRows().filter((r) => r.date >= from && r.date <= to);
@@ -296,10 +318,10 @@ AD.views['cost-sheet'] = (function () {
       })}
 
       <div class="cs-kpis" style="--cs-kpi-n:${5 + (restOfYearMonths.length ? 1 : 0)}" role="group" aria-label="This ${cfg.label} against the average ${cfg.label}">
-        ${kpi('Total spend', L.fmtAUD(spend), `<small class="cs-delta">${spend ? 'Fuel, tolls, servicing and repairs' : 'Nothing recorded'}</small>${yearForecastNote(curYear)}`, 'spend')}
+        ${kpi('Total spend', L.fmtAUD(spend), `<small class="cs-delta">${spend ? 'Fuel, tolls, servicing, repairs, rego and insurance' : 'Nothing recorded'}</small>${yearForecastNote(curYear)}`, 'spend')}
         ${kpi('Fuel share', `${Math.round(pctOf(fuelNow))}%`, sliceFoot(fuelNow, avgFuel) + cardSplit, 'fuel')}
         ${kpi('Toll share', haveTolls ? `${Math.round(pctOf(tollNow))}%` : '—', tollFoot || sliceFoot(tollNow, avgToll), 'toll')}
-        ${kpi('Planned servicing share', `${Math.round(pctOf(planned))}%`, sliceFoot(planned, avgPlanned), 'planned')}
+        ${kpi('Planned share', `${Math.round(pctOf(planned))}%`, sliceFoot(planned, avgPlanned), 'planned')}
         ${kpi('Unplanned share', `${Math.round(share)}%`, shareFoot, 'unplanned')}
         ${restOfYearMonths.length ? kpi('Projected to year-end', L.fmtAUD(projRestTotal), `<small class="cs-delta">${restOfYearMonths.length} month${restOfYearMonths.length === 1 ? '' : 's'} remaining · ${L.fmtAUD(projMonthAvg)}/mo avg</small>`) : ''}
       </div>
@@ -315,7 +337,7 @@ AD.views['cost-sheet'] = (function () {
 
       ${costVsUsage()}
 
-      <p class="section-foot muted small">Spend = recorded services (planned) and resolved defects (unplanned), on the day they were recorded or resolved, plus imported fuel-card and Linkt toll charges. The cards at the top compare the ${cfg.label} on screen with the average of the ${cfg.baselineN} ${cfg.baselineN === 1 ? cfg.label : cfg.plural} before. The forecast (dashed violet, Total view) is the average month of each cost, over the months we have complete data for it.</p>`;
+      <p class="section-foot muted small">Spend = recorded services (planned) and resolved defects (unplanned), on the day they were recorded or resolved, plus imported fuel-card and Linkt toll charges, plus costs recorded against each vehicle (imported invoices, rego, insurance): servicing and tyres count as planned, repairs as unplanned, and rego, insurance and other costs as planned. Rego and insurance aren’t forecast, as they’re paid once a year. The cards at the top compare the ${cfg.label} on screen with the average of the ${cfg.baselineN} ${cfg.baselineN === 1 ? cfg.label : cfg.plural} before. The forecast (dashed violet, Total view) is the average month of each cost, over the months we have complete data for it.</p>`;
 
     detailsRestore(el, openDetails);
 
@@ -387,7 +409,7 @@ AD.views['cost-sheet'] = (function () {
     const legend = [
       ...(anyFuel ? [{ label: 'Fuel', color: COLOR_FUEL }] : []),
       ...(anyToll ? [{ label: 'Tolls', color: COLOR_TOLL }] : []),
-      { label: 'Planned servicing', color: COLOR_PLANNED },
+      { label: 'Planned (servicing, rego, insurance)', color: COLOR_PLANNED },
       { label: 'Unplanned repairs', color: COLOR_UNPLANNED }
     ];
     const head = ['Month', 'Planned', 'Unplanned'].concat(anyFuel ? ['Fuel'] : [], anyToll ? ['Tolls'] : [], ['Total']);
@@ -485,13 +507,15 @@ AD.views['cost-sheet'] = (function () {
     });
     const tollMonths = tFirst ? months.filter((mo) => tFirst <= mo.from && tLast >= mo.to) : [];
     // Servicing and repairs are recorded in the app: every month from the first one with a record.
-    const firstMaint = allRows().map((r) => r.date.slice(0, 7)).sort()[0] || '';
+    // Once-a-year costs (rego, insurance: `lump`) aren't averaged into a monthly forecast.
+    const steady = (rows) => rows.filter((r) => !r.lump);
+    const firstMaint = steady(allRows()).map((r) => r.date.slice(0, 7)).sort()[0] || '';
     const maintMonths = firstMaint ? months.filter((mo) => mo.key >= firstMaint) : [];
     const avgBy = (list, fn) => (list.length ? avgOf(list.map((mo) => fn(mo.key))) : 0);
     const fuel = avgBy(fuelMonths, fuelForMonth);
     const toll = avgBy(tollMonths, tollForMonth);
-    const planned = avgBy(maintMonths, (k) => sumKind(rowsForMonth(k), PLANNED));
-    const unplanned = avgBy(maintMonths, (k) => sumKind(rowsForMonth(k), UNPLANNED));
+    const planned = avgBy(maintMonths, (k) => sumKind(steady(rowsForMonth(k)), PLANNED));
+    const unplanned = avgBy(maintMonths, (k) => sumKind(steady(rowsForMonth(k)), UNPLANNED));
     return { fuel, toll, planned, unplanned, total: fuel + toll + planned + unplanned,
       fuelN: fuelMonths.length, tollN: tollMonths.length, maintN: maintMonths.length };
   }
@@ -674,7 +698,7 @@ AD.views['cost-sheet'] = (function () {
     const cardRows = (p) => [['wex', 'fuelWex', '· WEX card'], ['bp', 'fuelBp', '· BP card']]
       .filter(([c]) => cardsSeen.has(c)).map(([, k, label]) => [label, L.fmtAUD(p[k] || 0), 'var(--muted)']);
     const breakdown = (p) => [
-      ['Planned servicing', L.fmtAUD(p.planned), COLOR_PLANNED],
+      ['Planned (servicing, rego, insurance)', L.fmtAUD(p.planned), COLOR_PLANNED],
       ['Unplanned repairs', L.fmtAUD(p.unplanned), COLOR_UNPLANNED],
       ...(anyFuel ? [['Fuel', L.fmtAUD(p.fuel), COLOR_FUEL], ...cardRows(p)] : []),
       ...(anyToll ? [['Tolls', L.fmtAUD(p.toll || 0), COLOR_TOLL]] : []),
@@ -692,7 +716,7 @@ AD.views['cost-sheet'] = (function () {
       </g>`;
     }).join('');
     const one = (label, key, color) => (p) => [[label, L.fmtAUD(p[key] || 0), color], ['Month total', L.fmtAUD(p.grand), 'var(--ink)']];
-    const plannedDots = seriesDots(histPlanned, COLOR_PLANNED, one('Planned servicing', 'planned', COLOR_PLANNED));
+    const plannedDots = seriesDots(histPlanned, COLOR_PLANNED, one('Planned (servicing, rego, insurance)', 'planned', COLOR_PLANNED));
     const unplannedDots = seriesDots(histUnplanned, COLOR_UNPLANNED, one('Unplanned repairs', 'unplanned', COLOR_UNPLANNED));
     const fuelDots = anyFuel ? seriesDots(histFuel, COLOR_FUEL, (p) => {
       const rows = one('Fuel', 'fuel', COLOR_FUEL)(p);
@@ -790,7 +814,7 @@ AD.views['cost-sheet'] = (function () {
     const legendItems = showTotal ? [{ label: 'Total spend', color: 'var(--red)' }] : [
       ...(anyFuel ? [{ label: 'Fuel (imported)', color: COLOR_FUEL }] : []),
       ...(anyToll ? [{ label: 'Tolls (Linkt)', color: COLOR_TOLL }] : []),
-      { label: 'Planned servicing', color: COLOR_PLANNED },
+      { label: 'Planned (servicing, rego, insurance)', color: COLOR_PLANNED },
       { label: 'Unplanned repairs', color: COLOR_UNPLANNED }
     ];
     if (hasProj) legendItems.push({ label: showTotal ? 'Forecast (average month, not actual spend)' : 'Next month’s forecast (each cost’s average month)', color: 'var(--violet)' });
@@ -917,7 +941,7 @@ AD.views['cost-sheet'] = (function () {
   }
 
   const SPEND_PARTS = [['fuel', 'Fuel', 'cs-seg-fuel', COLOR_FUEL], ['toll', 'Tolls', 'cs-seg-toll', COLOR_TOLL],
-    ['planned', 'Servicing', 'cs-seg-planned', COLOR_PLANNED], ['unplanned', 'Repairs', 'cs-seg-unplanned', COLOR_UNPLANNED]];
+    ['planned', 'Planned', 'cs-seg-planned', COLOR_PLANNED], ['unplanned', 'Repairs', 'cs-seg-unplanned', COLOR_UNPLANNED]];
 
   /** One row per vehicle: art, rego, a bar split by type, the total, and the driver and split underneath. `sub(line)` adds a small line under the total. */
   function spendRows(lines, sub) {
@@ -947,7 +971,7 @@ AD.views['cost-sheet'] = (function () {
   }
   const spendLegend = (lines) => V.legend(SPEND_PARTS.filter(([k]) => lines.some((l) => l[k] > 0))
     .map(([, label, , color]) => ({ label, color })), { counts: false });
-  const spendTable = (lines) => V.table(['Vehicle', 'Rego', 'Assigned driver', 'Fuel', 'Tolls', 'Servicing', 'Repairs', 'Total'],
+  const spendTable = (lines) => V.table(['Vehicle', 'Rego', 'Assigned driver', 'Fuel', 'Tolls', 'Planned', 'Repairs', 'Total'],
     lines.map((l) => [l.v.id, l.v.rego || '', L.driverName(l.v.driverId) || '—', L.fmtAUD(l.fuel), L.fmtAUD(l.toll), L.fmtAUD(l.planned), L.fmtAUD(l.unplanned), L.fmtAUD(l.total)]));
   const looseNote = (loose) => Math.abs(loose) > 0.5
     ? `<p class="cs-more">Plus ${L.fmtAUD(loose)} not tied to a vehicle (person fuel cards, unlinked toll tags, account credits), which is in Total spend.</p>` : '';
@@ -987,7 +1011,7 @@ AD.views['cost-sheet'] = (function () {
     // One short note under the list, so this card stays level with Month by month.
     const notes = [gaps.length ? `Not the full month yet: ${gaps.join('; ')}.` : '',
       Math.abs(loose) > 0.5 ? `Plus ${L.fmtAUD(loose)} not tied to a vehicle (person fuel cards, unlinked toll tags, credits).` : ''].filter(Boolean).join(' ');
-    const head = `<figcaption><h3>Most expensive ${isLast ? 'last month' : 'in ' + esc(label)}</h3><span class="viz-sub">${esc(label)} · fuel, tolls, servicing and repairs per vehicle, highest first</span></figcaption>`;
+    const head = `<figcaption><h3>Most expensive ${isLast ? 'last month' : 'in ' + esc(label)}</h3><span class="viz-sub">${esc(label)} · fuel, tolls, servicing, repairs, rego and insurance per vehicle, highest first</span></figcaption>`;
     if (!lines.length) {
       return `<figure class="viz-card">${head}<p class="empty">No costs recorded against any vehicle in ${esc(label)}.</p>${gapNote}${tollLoadingNote()}</figure>`;
     }
@@ -1128,7 +1152,8 @@ AD.views['cost-sheet'] = (function () {
       const span = T.daysBetween(fromKey, toKey) + 1;
       const use = days.reduce((n, d) => n + (d[key] || 0), 0);
       const f = L.fuelFor(v, fromKey, toKey);
-      const maint = rowsBetween(fromKey, toKey).filter((r) => r.vehicleId === v.id);
+      // Running cost only: rego, insurance and other ownership costs (`lump`) aren't per-km spend.
+      const maint = rowsBetween(fromKey, toKey).filter((r) => r.vehicleId === v.id && !r.lump);
       const tollTo = tollReach && tollReach < toKey ? tollReach : toKey;
       const toll = (tollMap.get(v.id) || []).reduce((n, r) => {
         const d = String(r.date).slice(0, 10);

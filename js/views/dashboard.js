@@ -324,7 +324,11 @@ AD.views.dashboard = (function () {
       const within = (d) => d && d >= from && d <= to;
       const serviced = AD.store.all('services').filter((x) => within(x.date)).reduce((t, x) => t + Number(x.cost || 0), 0);
       const fixed = AD.store.all('defects').filter((x) => x.status === 'Resolved' && within(x.resolvedDate)).reduce((t, x) => t + Number(x.cost || 0), 0);
-      return { total: serviced + fixed, unplanned: fixed };
+      // Imported service and repair invoices count too (rego and insurance aren't servicing or repairs).
+      const invoiced = (AD.store.all('vehicle_costs') || []).filter((x) => within(x.date));
+      const invServ = invoiced.filter((x) => x.category === 'Servicing' || x.category === 'Tyres').reduce((t, x) => t + (Number(x.amount) || 0), 0);
+      const invRep = invoiced.filter((x) => x.category === 'Repairs').reduce((t, x) => t + (Number(x.amount) || 0), 0);
+      return { total: serviced + fixed + invServ + invRep, unplanned: fixed + invRep };
     };
     const cur = spend(T.addDays(today, -29), today);
     const prev = spend(T.addDays(today, -59), T.addDays(today, -30));
@@ -354,11 +358,13 @@ AD.views.dashboard = (function () {
     (AD.store.all('fuel_entries') || []).forEach((x) => { if (inYear(x.date)) tally(x.vehicleId, 'fuel', Number(x.cost) || 0); });
     AD.store.all('services').forEach((x) => { if (inYear(x.date)) tally(x.vehicleId, 'upkeep', Number(x.cost || 0)); });
     AD.store.all('defects').forEach((x) => { if (x.status === 'Resolved' && inYear(x.resolvedDate)) tally(x.vehicleId, 'upkeep', Number(x.cost || 0)); });
+    // Costs recorded per vehicle (imported invoices, rego, insurance) — the same rows the Cost sheet counts.
+    (AD.store.all('vehicle_costs') || []).forEach((x) => { if (x.category !== 'Fuel' && x.category !== 'Tolls' && inYear(x.date)) tally(x.vehicleId, 'upkeep', Number(x.amount) || 0); });
     const dearest = [...perVehicle.entries()].map(([id, t]) => ({ id, ...t, total: t.fuel + t.upkeep }))
       .sort((a, b2) => b2.total - a.total)[0];
     if (dearest && dearest.total > 0) add(46, 'info', I.receipt,
       `${b(esc(dearest.id))} has cost the most to run — ${b(L.fmtAUD(dearest.total))} over 12 months`,
-      `Fuel ${L.fmtAUD(dearest.fuel)} · servicing and repairs ${L.fmtAUD(dearest.upkeep)} · tolls not included`, vHref(dearest.id));
+      `Fuel ${L.fmtAUD(dearest.fuel)} · servicing, repairs, rego and insurance ${L.fmtAUD(dearest.upkeep)} · tolls not included`, vHref(dearest.id));
 
     // ---- money the imports have turned up
     // No Tag fees on the latest Linkt statement (loaded separately; see loadNoTag).

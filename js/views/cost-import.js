@@ -1,5 +1,7 @@
 /*
- * Fuel-cost import — manual stopgap before the WEX / BP API.
+ * Cost import — fuel cards (manual stopgap before the WEX / BP API), Linkt
+ * statements, and supplier invoices / quotes / insurance / rego PDFs (one
+ * vehicle cost each, into vehicle_costs; see js/core/invoice-pdf.js).
  *
  * Reads a fuel-card spreadsheet (.xlsx / .csv) or BP Plus PDF, then lets the
  * user confirm the rego and cost columns (auto-detected for the WEX export,
@@ -118,7 +120,7 @@ AD.importFuelData = (function () {
 
     function dropStep(err) {
       return `
-        <p class="note">Drop a fuel-card export (<b>.xlsx</b>, <b>.csv</b> or a BP Plus Vehicle Analysis <b>.pdf</b>) or a <b>Linkt detailed statement</b> (<b>.pdf</b>) here. Fuel is matched to vehicles by registration; tolls by registration or Linkt tag number.</p>
+        <p class="note">Drop a fuel-card export (<b>.xlsx</b>, <b>.csv</b> or a BP Plus Vehicle Analysis <b>.pdf</b>), a <b>Linkt detailed statement</b> (<b>.pdf</b>), or a supplier <b>invoice, quote, insurance or rego document</b> (<b>.pdf</b>) here. Fuel is matched to vehicles by registration; tolls by registration or Linkt tag number; invoices by the registration or plant number printed on them, and you check every detail before it’s saved.</p>
         <label class="fi-drop" id="fi-drop">
           <input type="file" id="fi-file" accept=".xlsx,.xls,.csv,.pdf" hidden>
           <span class="fi-drop-ico">${AD.icons.file}</span>
@@ -148,9 +150,16 @@ AD.importFuelData = (function () {
           const pages = await AD.linkt.readPages(file, pdfjs);
           if (AD.linkt.isLinkt(pages)) { renderLinktStep(container, pages); return; }
           const result = AD.bpPdf.parsePages(pages, AD.store.all('vehicles'));
-          if (!result.rows.length) throw new Error('No BP fuel transactions could be read from this PDF. Use the BP Plus Vehicle Analysis or Fleet Control Report (By Card Number), or export the transactions to Excel.');
-          parsed = { headers: result.headers, rows: result.rows, provider: 'BP', pdfMeta: result.meta };
-          renderMapStep(container);
+          if (result.rows.length) {
+            parsed = { headers: result.headers, rows: result.rows, provider: 'BP', pdfMeta: result.meta };
+            renderMapStep(container);
+            return;
+          }
+          // Not a fuel or toll statement: a supplier invoice, quote, insurance or rego document.
+          const inv = AD.invoicePdf.parse(pages, AD.store.all('vehicles'));
+          if (!inv.hasText) throw new Error('This PDF has no readable text (it looks like a scan or photo). Add the cost by hand from the vehicle’s Costs tab instead.');
+          if (!(inv.amount > 0) && !inv.matches.length) throw new Error('No total or fleet registration could be read from this PDF. If it’s a BP fuel report, use the BP Plus Vehicle Analysis or Fleet Control Report (By Card Number); for anything else, add the cost from the vehicle’s Costs tab.');
+          renderInvoiceStep(container, inv);
           return;
         }
         const XLSX = await loadXLSX();
@@ -258,6 +267,109 @@ AD.importFuelData = (function () {
             : 'The import didn’t save.';
           container.querySelector('.fi-actions').insertAdjacentHTML('beforebegin',
             `<p class="fi-err">${esc(friendly)}<br><small class="muted">Supabase said: ${esc(msg)}${code ? ` (${esc(code)})` : ''}</small></p>`);
+        }
+      };
+    }
+
+    /* ---- Supplier invoice / quote / insurance / rego document ------------ */
+    // One document = one cost against one vehicle, saved to vehicle_costs, so it
+    // shows on that vehicle's Costs tab and in the Cost sheet's total spend.
+    // Every field the PDF gave us is shown for checking; nothing is guessed silently.
+    function renderInvoiceStep(container, inv) {
+      const P = AD.invoicePdf;
+      const today = AD.time.todayKey();
+      const aud = (n) => Number(n || 0).toLocaleString('en-AU', { style: 'currency', currency: 'AUD' });
+      const { options } = AD.ui;
+      const vehicles = AD.store.all('vehicles').slice().sort((a, b) => String(a.id).localeCompare(String(b.id), undefined, { numeric: true }));
+      // Only pre-pick when the document names exactly one fleet vehicle.
+      const pick = inv.matches.length === 1 ? inv.matches[0].vehicle.id : '';
+      const vehOpts = vehicles.map((v) => [v.id, `${v.id} · ${v.rego || 'no rego'}${v.make || v.model ? ' · ' + [v.make, v.model].filter(Boolean).join(' ') : ''}${v.hired ? ' (hired)' : ''}`]);
+      const kindWord = { invoice: 'Invoice', quote: 'Quote', insurance: 'Insurance document', registration: 'Registration document', receipt: 'Receipt' }[inv.kind] || 'Document';
+      const found = inv.matches.map((m) => `<b>${esc(m.vehicle.id)}</b> (${esc(m.via === 'registration' ? m.vehicle.rego : 'plant number')})`).join(', ');
+      const vehNote = inv.matches.length === 1
+        ? `Matched to <b>${esc(inv.matches[0].vehicle.id)}</b> by the ${esc(inv.matches[0].via)} printed on it.`
+        : inv.matches.length > 1
+          ? `It names more than one fleet vehicle (${found}). Pick the one this cost belongs to.`
+          : 'No fleet registration or plant number was found on it. Pick the vehicle.';
+      const gstNote = inv.gstBasis === 'ex' ? 'The document says its amounts are ex GST.'
+        : inv.gstBasis === 'inc' ? 'The document’s total includes GST.'
+        : 'The document doesn’t say whether its total includes GST. Check before importing.';
+      const date = inv.date && inv.date <= today ? inv.date : today;
+
+      container.innerHTML = `
+        <p class="note">${esc(kindWord)}${inv.reference ? ` <b>${esc(inv.reference)}</b>` : ''}${inv.supplier ? ` from <b>${esc(inv.supplier)}</b>` : ''}, read from <b>${esc(fileName)}</b>. Check the details, then import it as a cost.</p>
+        ${inv.isQuote ? '<p class="fi-warn"><b>This is a quote, not an invoice.</b> It hasn’t been charged yet, and the final invoice may differ. Import it only once the work is done, or import the invoice instead.</p>' : ''}
+        ${inv.date && inv.date > today ? `<p class="fi-warn">The document is dated ${esc(fmtDate(inv.date))}, after today, so today’s date is used. Change it below if needed.</p>` : ''}
+        <form class="form-grid fi-inv" style="margin-top:12px" novalidate>
+          <div class="field full"><label>Vehicle <span class="req">*</span></label><select name="vehicleId">${options(vehOpts, pick, '— choose the vehicle —')}</select><div class="help">${vehNote}</div></div>
+          <div class="field"><label>Cost type <span class="req">*</span></label><select name="category">${options(P.CATEGORIES, inv.category)}</select><div class="help">Servicing and tyres count as planned servicing, repairs as unplanned, and insurance, rego and the rest as other planned costs.</div></div>
+          <div class="field"><label>Cost date <span class="req">*</span></label><input type="date" name="date" value="${esc(date)}" max="${today}"></div>
+          <div class="field"><label>Total on the document (AUD) <span class="req">*</span></label><input type="number" name="amount" min="0.01" step="0.01" inputmode="decimal" value="${inv.amount > 0 ? inv.amount.toFixed(2) : ''}"></div>
+          <div class="field"><label>GST</label><select name="gst">${options([['inc', 'Total includes GST'], ['ex', 'Total is ex GST: add 10%']], inv.gstBasis === 'ex' ? 'ex' : 'inc')}</select><div class="help">${esc(gstNote)}</div></div>
+          <div class="field"><label>Supplier / provider</label><input type="text" name="supplier" maxlength="120" value="${esc(inv.supplier)}"></div>
+          <div class="field"><label>Reference</label><input type="text" name="reference" maxlength="100" value="${esc(inv.reference)}" placeholder="Invoice, quote or policy number"></div>
+          <div class="field"><label>Renewal / expiry date</label><input type="date" name="renewalDate" value="${esc(inv.renewalDate)}"><div class="help">For insurance and registration reminders.</div></div>
+          <div class="field full"><label>Description</label><textarea name="description" rows="3" maxlength="500">${esc(inv.description)}</textarea></div>
+        </form>
+        <div id="fi-inv-sum"></div>
+        <div class="fi-actions">
+          <button class="btn btn-secondary" id="fi-back" type="button">Choose a different file</button>
+          <button class="btn btn-primary" id="fi-import" type="button">Import cost</button>
+        </div>`;
+
+      const form = container.querySelector('form');
+      const btn = container.querySelector('#fi-import');
+      const read = () => {
+        const d = AD.ui.formData(form);
+        const amount = P.incGst(d.amount, d.gst);
+        const row = {
+          vehicleId: d.vehicleId, date: d.date, category: d.category, amount,
+          supplier: d.supplier, description: d.description, reference: d.reference,
+          renewalDate: d.renewalDate || null, source: `PDF import · ${fileName}`
+        };
+        row.id = P.costId(row);
+        return { d, row };
+      };
+      const where = { Servicing: 'planned servicing', Tyres: 'planned servicing', Repairs: 'unplanned repairs' };
+      const summarise = () => {
+        const { d, row } = read();
+        const v = row.vehicleId ? AD.store.get('vehicles', row.vehicleId) : null;
+        const again = (AD.store.all('vehicle_costs') || []).some((c) => c.id === row.id);
+        container.querySelector('#fi-inv-sum').innerHTML = row.amount > 0 && v
+          ? `<p class="fi-note-skip">Saves <b>${aud(row.amount)}</b> inc GST${d.gst === 'ex' ? ` (${aud(Number(d.amount))} + 10% GST)` : ''} against <b>${esc(v.id)} · ${esc(v.rego || '')}</b> as <b>${esc(row.category)}</b>. It shows on the vehicle’s Costs tab and in the Cost sheet’s total spend, under ${esc(where[row.category] || 'planned costs (rego, insurance and other)')}.</p>
+             ${again ? '<p class="fi-note-skip muted">This document has been imported before: importing it again updates that cost instead of adding a second one.</p>' : ''}`
+          : '<p class="fi-warn">Choose the vehicle and enter the total to continue.</p>';
+        btn.disabled = !(row.amount > 0 && v);
+      };
+      form.addEventListener('input', summarise);
+      form.addEventListener('change', summarise);
+      summarise();
+
+      container.querySelector('#fi-back').onclick = () => { container.innerHTML = dropStep(); wireDrop(container); };
+      btn.onclick = async () => {
+        const { row } = read();
+        const errors = {};
+        if (!row.vehicleId) errors.vehicleId = 'Choose the vehicle this cost is for.';
+        if (!P.CATEGORIES.includes(row.category)) errors.category = 'Choose a cost type.';
+        if (!row.date) errors.date = 'Enter the cost date.';
+        else if (row.date > today) errors.date = 'The cost date can’t be in the future.';
+        if (!(row.amount > 0)) errors.amount = 'Enter the total, greater than zero.';
+        if (row.renewalDate && row.date && row.renewalDate < row.date) errors.renewalDate = 'The renewal date must be on or after the cost date.';
+        if (!AD.ui.showErrors(form, errors)) return;
+        btn.disabled = true; btn.textContent = 'Importing…';
+        try {
+          await AD.store.upsert('vehicle_costs', [{ ...row, createdAt: new Date().toISOString() }]);
+          try { await AD.store.log(`${row.category} cost imported for ${row.vehicleId}: ${aud(row.amount)}${row.supplier ? ` from ${row.supplier}` : ''}${row.reference ? ` (${row.reference})` : ''}`, row.vehicleId); } catch (e) { /* log is best-effort */ }
+          AD.ui.toast(`${row.category} cost of ${aud(row.amount)} imported for ${row.vehicleId}.`, 'ok');
+          close();
+          if (onDone) onDone();
+        } catch (e) {
+          btn.disabled = false; btn.textContent = 'Import cost';
+          const msg = (e && (e.message || e.details)) || 'Import failed.';
+          const code = (e && e.code) || '';
+          const missing = code === '42P01' || code === 'PGRST205' || /relation .*vehicle_costs.* does not exist|could not find the table/i.test(msg);
+          container.querySelector('.fi-actions').insertAdjacentHTML('beforebegin',
+            `<p class="fi-err">${esc(missing ? 'The vehicle costs table hasn’t been created yet: run create-vehicle-costs.sql in Supabase first.' : 'The cost didn’t save.')}<br><small class="muted">Supabase said: ${esc(msg)}${code ? ` (${esc(code)})` : ''}</small></p>`);
         }
       };
     }

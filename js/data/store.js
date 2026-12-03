@@ -252,6 +252,18 @@ AD.store = (function () {
     return done;
   }
 
+  /** Insert-or-update rows on their id (e.g. an imported invoice re-imported):
+   *  the same document saved twice updates one row instead of adding a second. */
+  async function upsert(coll, rows) {
+    if (!rows || !rows.length) return [];
+    const { data, error } = await sb().from(coll).upsert(rows, { onConflict: 'id' }).select();
+    if (error) throw error;
+    const saved = data || [];
+    db[coll] = (db[coll] || []).filter((r) => !saved.some((s) => s.id === r.id)).concat(saved);
+    emit(coll);
+    return saved;
+  }
+
   function all(coll) { return db[coll] || []; }
   function get(coll, id) { return (db[coll] || []).find((r) => r.id === id) || null; }
 
@@ -440,5 +452,5 @@ AD.store = (function () {
     return remove('employee_documents', doc.id);
   }
 
-  return { load, all, get, available: (table) => !unavailable.has(table), insert, update, remove, log, on, uid, importFuel, loadTolls, importTolls, tollsState: () => tollsState, tollsProgress: () => tollsProgress, onTollProgress, uploadDocument, signDocumentUrl, removeDocument, renameDocumentCategory, reorderDocuments, uploadVehiclePhoto, removeVehiclePhoto, uploadEmployeeDocument, removeEmployeeDocument };
+  return { load, all, get, available: (table) => !unavailable.has(table), insert, update, upsert, remove, log, on, uid, importFuel, loadTolls, importTolls, tollsState: () => tollsState, tollsProgress: () => tollsProgress, onTollProgress, uploadDocument, signDocumentUrl, removeDocument, renameDocumentCategory, reorderDocuments, uploadVehiclePhoto, removeVehiclePhoto, uploadEmployeeDocument, removeEmployeeDocument };
 })();
