@@ -159,7 +159,7 @@ AD.importFuelData = (function () {
           const inv = AD.invoicePdf.parse(pages, AD.store.all('vehicles'));
           if (!inv.hasText) throw new Error('This PDF has no readable text (it looks like a scan or photo). Add the cost by hand from the vehicle’s Costs tab instead.');
           if (!(inv.amount > 0) && !inv.matches.length) throw new Error('No total or fleet registration could be read from this PDF. If it’s a BP fuel report, use the BP Plus Vehicle Analysis or Fleet Control Report (By Card Number); for anything else, add the cost from the vehicle’s Costs tab.');
-          renderInvoiceStep(container, inv);
+          renderInvoiceStep(container, inv, file);
           return;
         }
         const XLSX = await loadXLSX();
@@ -275,7 +275,7 @@ AD.importFuelData = (function () {
     // One document = one cost against one vehicle, saved to vehicle_costs, so it
     // shows on that vehicle's Costs tab and in the Cost sheet's total spend.
     // Every field the PDF gave us is shown for checking; nothing is guessed silently.
-    function renderInvoiceStep(container, inv) {
+    function renderInvoiceStep(container, inv, file) {
       const P = AD.invoicePdf;
       const today = AD.time.todayKey();
       const aud = (n) => Number(n || 0).toLocaleString('en-AU', { style: 'currency', currency: 'AUD' });
@@ -310,6 +310,7 @@ AD.importFuelData = (function () {
           <div class="field"><label>Reference</label><input type="text" name="reference" maxlength="100" value="${esc(inv.reference)}" placeholder="Invoice, quote or policy number"></div>
           <div class="field"><label>Renewal / expiry date</label><input type="date" name="renewalDate" value="${esc(inv.renewalDate)}"><div class="help">For insurance and registration reminders.</div></div>
           <div class="field full"><label>Description</label><textarea name="description" rows="3" maxlength="500">${esc(inv.description)}</textarea></div>
+          <div class="field full"><label class="check"><input type="checkbox" name="saveDoc" checked> Also save this PDF to the vehicle’s Documents</label></div>
         </form>
         <div id="fi-inv-sum"></div>
         <div class="fi-actions">
@@ -330,6 +331,11 @@ AD.importFuelData = (function () {
         row.id = P.costId(row);
         return { d, row };
       };
+      // The PDF as a vehicle document: filed under the matching Documents category,
+      // named after the document so it's findable, and not uploaded twice.
+      const DOC_CAT = { Insurance: 'Insurance', Registration: 'Registration', Servicing: 'Service history', Repairs: 'Service history', Tyres: 'Service history' };
+      const docName = (row) => [kindWord + (row.reference ? ' ' + row.reference : ''), row.supplier].filter(Boolean).join(' · ') || fileName;
+      const docExists = (row) => (AD.store.all('documents') || []).some((x) => x.vehicleId === row.vehicleId && !x.placeholder && x.name === docName(row));
       const where = { Servicing: 'planned servicing', Tyres: 'planned servicing', Repairs: 'unplanned repairs' };
       const summarise = () => {
         const { d, row } = read();
@@ -337,6 +343,7 @@ AD.importFuelData = (function () {
         const again = (AD.store.all('vehicle_costs') || []).some((c) => c.id === row.id);
         container.querySelector('#fi-inv-sum').innerHTML = row.amount > 0 && v
           ? `<p class="fi-note-skip">Saves <b>${aud(row.amount)}</b> inc GST${d.gst === 'ex' ? ` (${aud(Number(d.amount))} + 10% GST)` : ''} against <b>${esc(v.id)} · ${esc(v.rego || '')}</b> as <b>${esc(row.category)}</b>. It shows on the vehicle’s Costs tab and in the Cost sheet’s total spend, under ${esc(where[row.category] || 'planned costs (rego, insurance and other)')}.</p>
+             ${d.saveDoc ? `<p class="fi-note-skip muted">The PDF is also saved to ${esc(v.id)}’s Documents under ${esc(DOC_CAT[row.category] || 'Receipt')}, as “${esc(docName(row))}”${docExists(row) ? ' (already there, so it won’t be added again)' : ''}.</p>` : ''}
              ${again ? '<p class="fi-note-skip muted">This document has been imported before: importing it again updates that cost instead of adding a second one.</p>' : ''}`
           : '<p class="fi-warn">Choose the vehicle and enter the total to continue.</p>';
         btn.disabled = !(row.amount > 0 && v);
@@ -347,7 +354,7 @@ AD.importFuelData = (function () {
 
       container.querySelector('#fi-back').onclick = () => { container.innerHTML = dropStep(); wireDrop(container); };
       btn.onclick = async () => {
-        const { row } = read();
+        const { d, row } = read();
         const errors = {};
         if (!row.vehicleId) errors.vehicleId = 'Choose the vehicle this cost is for.';
         if (!P.CATEGORIES.includes(row.category)) errors.category = 'Choose a cost type.';
@@ -360,7 +367,18 @@ AD.importFuelData = (function () {
         try {
           await AD.store.upsert('vehicle_costs', [{ ...row, createdAt: new Date().toISOString() }]);
           try { await AD.store.log(`${row.category} cost imported for ${row.vehicleId}: ${aud(row.amount)}${row.supplier ? ` from ${row.supplier}` : ''}${row.reference ? ` (${row.reference})` : ''}`, row.vehicleId); } catch (e) { /* log is best-effort */ }
-          AD.ui.toast(`${row.category} cost of ${aud(row.amount)} imported for ${row.vehicleId}.`, 'ok');
+          // The cost is saved; a failed upload only costs the document copy, so say so rather than fail the import.
+          let docNote = '';
+          if (d.saveDoc && file && !docExists(row)) {
+            btn.textContent = 'Saving the PDF…';
+            try {
+              await AD.store.uploadDocument(file, { vehicleId: row.vehicleId, name: docName(row), category: DOC_CAT[row.category] || 'Receipt' });
+              docNote = ' The PDF is in its Documents.';
+            } catch (e) {
+              AD.ui.toast(`Cost saved, but the PDF couldn’t be added to ${row.vehicleId}’s Documents: ${(e && e.message) || e}`, 'error');
+            }
+          }
+          AD.ui.toast(`${row.category} cost of ${aud(row.amount)} imported for ${row.vehicleId}.${docNote}`, 'ok');
           close();
           if (onDone) onDone();
         } catch (e) {
