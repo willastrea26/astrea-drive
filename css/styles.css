@@ -191,8 +191,8 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .btn-secondary:hover { border-color: var(--ink-2); }
 .btn-ghost { color: var(--ink-2); }
 .btn-ghost:hover { background: var(--hover); color: var(--ink); }
-.btn-danger { background: var(--red); color: #fff; }
-.btn-danger:hover { background: #a11d23; }
+.btn-danger { background: #dc2626; color: #fff; }   /* deep enough for white text to read (4.8:1) */
+.btn-danger:hover { background: #b91c1c; }
 .btn-danger-ghost { color: var(--red); border-color: color-mix(in srgb, var(--red) 55%, transparent); background: var(--paper); }
 .btn-danger-ghost:hover { background: var(--red-tint); }
 .btn-sm { height: 30px; padding: 0 10px; font-size: 14px; }
