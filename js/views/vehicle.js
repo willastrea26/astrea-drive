@@ -103,7 +103,7 @@ AD.views.vehicle = (function () {
         <div class="veh-actions">
           ${isVac ? `<a class="btn btn-secondary" href="#/calendar?view=week&truck=${v.id}">${I.calendar} Schedule</a>` : ''}
           <button class="btn btn-secondary" data-vehicle-report title="The plant pre-acceptance checklist for this vehicle, with its details filled in, to give a client before a job">${I.file} Vehicle report</button>
-          ${v.archived ? '' : `<button class="btn btn-danger-ghost" data-archive-vehicle title="Sold, written off or returned: move it out of the fleet but keep its costs and documents">${I.boxOpen} Archive vehicle</button>`}
+          ${v.archived ? '' : `<button class="btn btn-danger" data-archive-vehicle title="Sold, written off or returned: move it out of the fleet but keep its costs and documents">${I.boxOpen} Archive vehicle</button>`}
           <button class="btn btn-primary" data-edit-vehicle>${I.edit} Edit vehicle</button>
         </div>
       </header>
