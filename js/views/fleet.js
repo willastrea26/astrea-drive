@@ -196,11 +196,82 @@ AD.views.fleet = (function () {
 
   function render(el, params) {
     root = el;
-    st = { section: params.section === 'hired' ? 'hired' : 'own', q: params.q || '', type: params.type || '', status: params.status || '', flag: params.flag || '', company: params.company || '' };
+    st = { section: ['hired', 'archived'].includes(params.section) ? params.section : 'own', q: params.q || '', type: params.type || '', status: params.status || '', flag: params.flag || '', company: params.company || '' };
     draw();
   }
 
+  const archivedList = () => (AD.store.withArchived ? AD.store.withArchived('vehicles') : []).filter((v) => v.archived);
+
+  /** Owned / Hired / Archived switch, shared by both layouts. */
+  function sectionTabs(owned, hired, archived) {
+    const b = (key, label, n) => `<button role="tab" data-sec="${key}" class="${st.section === key ? 'on' : ''}" aria-selected="${st.section === key}">${label} <span class="t2">${n}</span></button>`;
+    return `<div class="seg" role="tablist" aria-label="Fleet section" style="margin-bottom:18px">
+        ${b('own', 'Owned fleet', owned)}${b('hired', 'Hired fleet', hired)}${b('archived', 'Archived', archived)}
+      </div>`;
+  }
+  function bindSections() {
+    root.querySelectorAll('[data-sec]').forEach((b) => b.addEventListener('click', () => {
+      st = { section: b.dataset.sec, q: '', type: '', status: '', flag: '', company: '' };
+      AD.setParams(st); draw();
+    }));
+  }
+
+  /**
+   * Sold, written-off and returned vehicles: kept with their costs and
+   * documents, out of the current fleet. Search, open the profile, or restore.
+   */
+  function drawArchived() {
+    const all = AD.store.all('vehicles');
+    const arch = archivedList().sort((a, b) => String(b.archivedAt || '').localeCompare(String(a.archivedAt || '')) || a.id.localeCompare(b.id));
+    const costOf = (v) => L.vehicleCostsFor(v).reduce((n, r) => n + (Number(r.amount) || 0), 0);
+    const docsOf = (v) => AD.store.all('documents').filter((d) => d.vehicleId === v.id && !d.placeholder).length;
+    root.innerHTML = `
+      ${AD.ui.pageHeader({ title: 'Archived vehicles', sub: `${arch.length} vehicle${arch.length === 1 ? '' : 's'} sold, written off or returned · costs, documents and history kept` })}
+      ${sectionTabs(all.filter((v) => !v.hired).length, all.filter((v) => v.hired).length, arch.length)}
+      ${arch.length ? `
+      <div class="toolbar">
+        <div class="search">${I.search}<input type="search" id="f-q" placeholder="Search ID, rego, make, model or reason" value="${esc(st.q)}" aria-label="Search archived vehicles"></div>
+        <span class="count" id="f-count"></span>
+      </div>
+      <div class="table-wrap"><table class="data fleet-table">
+        <thead><tr>
+          <th>Fleet ID</th><th class="col-opt">Registration</th><th class="col-model">Make / model</th>
+          <th>Left the fleet</th><th class="num col-opt">Costs on record</th><th class="num col-opt">Documents</th>
+          <th class="col-action"><span class="hide">Actions</span></th>
+        </tr></thead>
+        <tbody id="f-body"></tbody>
+      </table></div>`
+      : `<p class="empty">No archived vehicles. When a vehicle is sold, written off or returned, open it and choose <b>Archive vehicle</b>: it leaves the fleet lists but keeps its costs, documents and history here.</p>`}`;
+    bindSections();
+    const fill = () => {
+      const q = st.q.trim().toLowerCase();
+      const shown = arch.filter((v) => !q || [v.id, v.rego, v.make, v.model, v.archivedReason, v.archivedNote, v.hireCompany].join(' ').toLowerCase().includes(q));
+      const body = root.querySelector('#f-body');
+      if (!body) return;
+      root.querySelector('#f-count').textContent = `${shown.length} of ${arch.length}`;
+      body.innerHTML = shown.map((v) => `
+        <tr data-href="#/vehicle/${encodeURIComponent(v.id)}">
+          <td><a href="#/vehicle/${encodeURIComponent(v.id)}"><b>${esc(v.id)}</b></a>${v.hired ? ' <span class="flag flag-muted">Hired</span>' : ''}</td>
+          <td class="col-opt">${esc(v.rego || '')}</td>
+          <td class="col-model">${esc([v.make, (v.model || '').split(' — ')[0]].filter(Boolean).join(' '))}</td>
+          <td>${esc(AD.vehicleArchive.label(v))}</td>
+          <td class="num col-opt">${L.fmtAUD(costOf(v))}</td>
+          <td class="num col-opt">${docsOf(v)}</td>
+          <td class="col-action"><button type="button" class="btn btn-ghost btn-sm" data-restore="${esc(v.id)}">Restore</button></td>
+        </tr>`).join('') || `<tr><td colspan="7" class="empty">No archived vehicle matches “${esc(st.q)}”.</td></tr>`;
+      body.querySelectorAll('[data-restore]').forEach((b) => (b.onclick = (e) => {
+        e.stopPropagation();
+        AD.vehicleArchive.restore(AD.store.get('vehicles', b.dataset.restore), () => draw());
+      }));
+      body.querySelectorAll('tr[data-href]').forEach((tr) => (tr.onclick = (e) => { if (!e.target.closest('a,button')) location.hash = tr.dataset.href; }));
+    };
+    const qIn = root.querySelector('#f-q');
+    if (qIn) qIn.addEventListener('input', (e) => { st.q = e.target.value; AD.setParams(st); fill(); });
+    fill();
+  }
+
   function draw() {
+    if (st.section === 'archived') { drawArchived(); return; }
     const all = AD.store.all('vehicles');
     const owned = all.filter((v) => !v.hired);
     const hired = all.filter((v) => v.hired);
@@ -233,10 +304,7 @@ AD.views.fleet = (function () {
 
     root.innerHTML = `
       ${AD.ui.pageHeader({ title, sub, actions })}
-      <div class="seg" role="tablist" aria-label="Fleet section" style="margin-bottom:18px">
-        <button role="tab" data-sec="own"   class="${!isHired ? 'on' : ''}" aria-selected="${!isHired}">Owned fleet <span class="t2">${owned.length}</span></button>
-        <button role="tab" data-sec="hired" class="${isHired ? 'on' : ''}"  aria-selected="${isHired}">Hired fleet <span class="t2">${hired.length}</span></button>
-      </div>
+      ${sectionTabs(owned.length, hired.length, archivedList().length)}
       <div class="toolbar">
         <div class="search">${I.search}<input type="search" id="f-q" placeholder="Search ID, rego, make, model${isHired ? ' or company' : ' or driver'}" value="${esc(st.q)}" aria-label="Search vehicles"></div>
         <select id="f-type" aria-label="Vehicle type">${options(AD.VEHICLE_TYPES, st.type, 'All types')}</select>
@@ -268,10 +336,7 @@ AD.views.fleet = (function () {
     const bind = (id, key, ev = 'change') => { const node = root.querySelector(id); if (node) node.addEventListener(ev, (e) => { st[key] = e.target.value; sync(); }); };
     bind('#f-q', 'q', 'input'); bind('#f-type', 'type'); bind('#f-status', 'status');
     bind('#f-flag', 'flag'); bind('#f-company', 'company');
-    root.querySelectorAll('[data-sec]').forEach((b) => b.addEventListener('click', () => {
-      st = { section: b.dataset.sec, q: '', type: '', status: '', flag: '', company: '' };
-      AD.setParams(st); draw();
-    }));
+    bindSections();
     root.querySelector('#add-veh').onclick = () => AD.vehicleForm(st.section === 'hired' ? { hired: true } : null, (v) => AD.go('vehicle/' + v.id));
     const imp = root.querySelector('#import-docs');
     if (imp) imp.onclick = () => AD.importHiredDocs();

@@ -21,7 +21,10 @@ AD.store = (function () {
 
   function sb() { return AD.sb; }
 
-  function emit(coll) { listeners.forEach((fn) => fn(coll)); }
+  function emit(coll) {
+    if (coll === 'vehicles' || coll === '*') activeCache = { src: null, out: [] };   // a vehicle changed (e.g. archived): rebuild the active list
+    listeners.forEach((fn) => fn(coll));
+  }
 
   const uid = (prefix) => prefix + '-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 
@@ -264,7 +267,21 @@ AD.store = (function () {
     return saved;
   }
 
-  function all(coll) { return db[coll] || []; }
+  // Archived vehicles (sold, written off: update-vehicles-archive.sql) are left
+  // out of all('vehicles'), so every list, register, picker and count works on
+  // the current fleet. get() still finds them, so their profile, costs and
+  // documents open as normal; withArchived() is for the few places that need
+  // them too (the Archived list, and matching imported costs by rego).
+  // The filtered list is kept until the vehicles change, so callers that cache
+  // on the array's identity (e.g. toll matching) keep hitting their cache.
+  let activeCache = { src: null, out: [] };
+  function all(coll) {
+    const rows = db[coll] || [];
+    if (coll !== 'vehicles') return rows;
+    if (activeCache.src !== rows || activeCache.len !== rows.length) activeCache = { src: rows, len: rows.length, out: rows.filter((v) => !v.archived) };
+    return activeCache.out;
+  }
+  function withArchived(coll) { return db[coll] || []; }
   function get(coll, id) { return (db[coll] || []).find((r) => r.id === id) || null; }
 
   async function insert(coll, row, prefix) {
@@ -452,5 +469,5 @@ AD.store = (function () {
     return remove('employee_documents', doc.id);
   }
 
-  return { load, all, get, available: (table) => !unavailable.has(table), insert, update, upsert, remove, log, on, uid, importFuel, loadTolls, importTolls, tollsState: () => tollsState, tollsProgress: () => tollsProgress, onTollProgress, uploadDocument, signDocumentUrl, removeDocument, renameDocumentCategory, reorderDocuments, uploadVehiclePhoto, removeVehiclePhoto, uploadEmployeeDocument, removeEmployeeDocument };
+  return { load, all, withArchived, get, available: (table) => !unavailable.has(table), insert, update, upsert, remove, log, on, uid, importFuel, loadTolls, importTolls, tollsState: () => tollsState, tollsProgress: () => tollsProgress, onTollProgress, uploadDocument, signDocumentUrl, removeDocument, renameDocumentCategory, reorderDocuments, uploadVehiclePhoto, removeVehiclePhoto, uploadEmployeeDocument, removeEmployeeDocument };
 })();

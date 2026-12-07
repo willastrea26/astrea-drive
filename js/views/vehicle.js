@@ -80,8 +80,11 @@ AD.views.vehicle = (function () {
 
     el.innerHTML = `
       <nav class="crumbs" aria-label="Breadcrumb">
-        <a href="#/fleet${v.hired ? '?section=hired' : ''}">${v.hired ? 'Hired fleet' : 'Fleet register'}</a>${I.chevR}<span aria-current="page">${esc(v.id)}</span>
+        <a href="#/fleet${v.archived ? '?section=archived' : v.hired ? '?section=hired' : ''}">${v.archived ? 'Archived vehicles' : v.hired ? 'Hired fleet' : 'Fleet register'}</a>${I.chevR}<span aria-current="page">${esc(v.id)}</span>
       </nav>
+      ${v.archived ? `<div class="note" role="status" style="margin-bottom:14px;display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap">
+        <span><b>Archived</b> · ${esc(AD.vehicleArchive.label(v))}. Out of the current fleet; its costs, documents and history are kept here.</span>
+        <button type="button" class="btn btn-secondary btn-sm" data-restore-vehicle>Restore to fleet</button></div>` : ''}
 
       <header class="veh-hero">
         ${photoDrop(v)}
@@ -100,6 +103,7 @@ AD.views.vehicle = (function () {
         <div class="veh-actions">
           ${isVac ? `<a class="btn btn-secondary" href="#/calendar?view=week&truck=${v.id}">${I.calendar} Schedule</a>` : ''}
           <button class="btn btn-secondary" data-vehicle-report title="The plant pre-acceptance checklist for this vehicle, with its details filled in, to give a client before a job">${I.file} Vehicle report</button>
+          ${v.archived ? '' : `<button class="btn btn-ghost" data-archive-vehicle title="Sold, written off or returned: move it out of the fleet but keep its costs and documents">${I.box} Archive vehicle</button>`}
           <button class="btn btn-primary" data-edit-vehicle>${I.edit} Edit vehicle</button>
         </div>
       </header>
@@ -121,6 +125,10 @@ AD.views.vehicle = (function () {
 
     el.querySelectorAll('[data-tab]').forEach((b) => b.addEventListener('click', () => { tab = b.dataset.tab; fresh = true; AD.setParams({ tab }); draw(); }));
     el.querySelectorAll('[data-edit-vehicle]').forEach((b) => (b.onclick = () => AD.vehicleForm(v, () => draw())));
+    const archBtn = el.querySelector('[data-archive-vehicle]');
+    if (archBtn) archBtn.onclick = () => AD.vehicleArchive.archive(v, () => draw());
+    const restBtn = el.querySelector('[data-restore-vehicle]');
+    if (restBtn) restBtn.onclick = () => AD.vehicleArchive.restore(v, () => draw());
     const repBtn = el.querySelector('[data-vehicle-report]');
     if (repBtn) repBtn.onclick = () => openVehicleReport(v);
     const rangeSel = el.querySelector('#rev-range');

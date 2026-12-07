@@ -348,7 +348,8 @@ AD.logic = (function () {
   let tollCache = { src: null, veh: null, map: new Map() };
   function tollsByVehicle() {
     const src = S().all('toll_entries') || [];
-    const veh = S().all('vehicles') || [];
+    // Archived vehicles too: their past tolls are still theirs.
+    const veh = (S().withArchived ? S().withArchived('vehicles') : S().all('vehicles')) || [];
     if (tollCache.src === src && tollCache.veh === veh) return tollCache.map;
     const map = new Map();
     if (src.length && AD.linkt) {

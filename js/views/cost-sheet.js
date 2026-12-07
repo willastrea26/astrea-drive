@@ -1418,7 +1418,7 @@ AD.views['cost-sheet'] = (function () {
     const feeTotal = fees.reduce((t, r) => t + num(r.amount), 0);
 
     // Attribute every line to a vehicle (cached per tag / plate).
-    const match = AD.linkt.matcher(AD.store.all('vehicles'));
+    const match = AD.linkt.matcher(AD.store.withArchived ? AD.store.withArchived('vehicles') : AD.store.all('vehicles'));
     const cache = new Map();
     const owner = (r) => {
       const key = r.tag ? 't' + r.tag : r.plate ? 'p' + r.plate : '';

@@ -74,13 +74,15 @@ AD.importFuelData = (function () {
   // If a registration exists as both an owned and hired record, the owned
   // fleet vehicle is authoritative for company fuel cards. Other duplicate
   // combinations remain ambiguous and are not matched silently.
+  // Archived (sold / written-off) vehicles still match: old statements and invoices are still theirs.
+  const fleetAll = () => (AD.store.withArchived ? AD.store.withArchived('vehicles') : AD.store.all('vehicles'));
   function regoMaps() {
     const exactCandidates = new Map(), canonCandidates = new Map();
     const add = (map, key, vehicle) => {
       if (!map.has(key)) map.set(key, []);
       if (!map.get(key).some((candidate) => candidate.id === vehicle.id)) map.get(key).push(vehicle);
     };
-    AD.store.all('vehicles').forEach((v) => {
+    fleetAll().forEach((v) => {
       [v.rego, v.netstarRego].forEach((r) => {
         const k = normRego(r); if (!k) return;
         add(exactCandidates, k, v);
@@ -149,14 +151,14 @@ AD.importFuelData = (function () {
           // Read the text once, then decide: a Linkt toll statement, or a BP fuel report.
           const pages = await AD.linkt.readPages(file, pdfjs);
           if (AD.linkt.isLinkt(pages)) { renderLinktStep(container, pages); return; }
-          const result = AD.bpPdf.parsePages(pages, AD.store.all('vehicles'));
+          const result = AD.bpPdf.parsePages(pages, fleetAll());
           if (result.rows.length) {
             parsed = { headers: result.headers, rows: result.rows, provider: 'BP', pdfMeta: result.meta };
             renderMapStep(container);
             return;
           }
           // Not a fuel or toll statement: a supplier invoice, quote, insurance or rego document.
-          const inv = AD.invoicePdf.parse(pages, AD.store.all('vehicles'));
+          const inv = AD.invoicePdf.parse(pages, fleetAll());
           if (!inv.hasText) throw new Error('This PDF has no readable text (it looks like a scan or photo). Add the cost by hand from the vehicle’s Costs tab instead.');
           if (!(inv.amount > 0) && !inv.matches.length) throw new Error('No total or fleet registration could be read from this PDF. If it’s a BP fuel report, use the BP Plus Vehicle Analysis or Fleet Control Report (By Card Number); for anything else, add the cost from the vehicle’s Costs tab.');
           renderInvoiceStep(container, inv, file);
@@ -191,7 +193,7 @@ AD.importFuelData = (function () {
         return;
       }
       const statementKey = meta.statement || [meta.periodStart, meta.periodEnd].filter(Boolean).join('_') || fileName;
-      const match = AD.linkt.matcher(AD.store.all('vehicles'));
+      const match = AD.linkt.matcher(fleetAll());
       const unmatched = new Map(), ambiguous = new Map(), vehicles = new Set();
       let matchedAmount = 0;
       const rows = AD.linkt.withIds(lines, statementKey).map((r) => {
@@ -280,10 +282,10 @@ AD.importFuelData = (function () {
       const today = AD.time.todayKey();
       const aud = (n) => Number(n || 0).toLocaleString('en-AU', { style: 'currency', currency: 'AUD' });
       const { options } = AD.ui;
-      const vehicles = AD.store.all('vehicles').slice().sort((a, b) => String(a.id).localeCompare(String(b.id), undefined, { numeric: true }));
+      const vehicles = fleetAll().slice().sort((a, b) => String(a.id).localeCompare(String(b.id), undefined, { numeric: true }));
       // Only pre-pick when the document names exactly one fleet vehicle.
       const pick = inv.matches.length === 1 ? inv.matches[0].vehicle.id : '';
-      const vehOpts = vehicles.map((v) => [v.id, `${v.id} · ${v.rego || 'no rego'}${v.make || v.model ? ' · ' + [v.make, v.model].filter(Boolean).join(' ') : ''}${v.hired ? ' (hired)' : ''}`]);
+      const vehOpts = vehicles.map((v) => [v.id, `${v.id} · ${v.rego || 'no rego'}${v.make || v.model ? ' · ' + [v.make, v.model].filter(Boolean).join(' ') : ''}${v.hired ? ' (hired)' : ''}${v.archived ? ' (archived)' : ''}`]);
       const kindWord = { invoice: 'Invoice', quote: 'Quote', insurance: 'Insurance document', registration: 'Registration document', receipt: 'Receipt' }[inv.kind] || 'Document';
       const found = inv.matches.map((m) => `<b>${esc(m.vehicle.id)}</b> (${esc(m.via === 'registration' ? m.vehicle.rego : 'plant number')})`).join(', ');
       const vehNote = inv.matches.length === 1
