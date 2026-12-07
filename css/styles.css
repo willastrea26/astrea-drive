@@ -193,7 +193,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .btn-ghost:hover { background: var(--hover); color: var(--ink); }
 .btn-danger { background: var(--red); color: #fff; }
 .btn-danger:hover { background: #a11d23; }
-.btn-danger-ghost { color: var(--red); border-color: #efc2c4; background: var(--paper); }
+.btn-danger-ghost { color: var(--red); border-color: color-mix(in srgb, var(--red) 55%, transparent); background: var(--paper); }
 .btn-danger-ghost:hover { background: var(--red-tint); }
 .btn-sm { height: 30px; padding: 0 10px; font-size: 14px; }
 .btn-link { height: auto; padding: 0; border: 0; color: var(--blue); font-weight: 600; }
