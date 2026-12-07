@@ -233,11 +233,16 @@ AD.views.fleet = (function () {
         <div class="search">${I.search}<input type="search" id="f-q" placeholder="Search ID, rego, make, model or reason" value="${esc(st.q)}" aria-label="Search archived vehicles"></div>
         <span class="count" id="f-count"></span>
       </div>
-      <div class="table-wrap"><table class="data fleet-table">
+      <div class="table-wrap"><table class="data fleet-table fleet-table-archived">
+        <colgroup>
+          <col class="fleet-col-thumb"><col class="fleet-col-id"><col class="fleet-col-rego col-opt"><col class="fleet-col-model">
+          <col class="fleet-col-left"><col class="fleet-col-cost col-opt"><col class="fleet-col-ndocs col-opt"><col class="fleet-col-restore">
+        </colgroup>
         <thead><tr>
-          <th>Fleet ID</th><th class="col-opt">Registration</th><th class="col-model">Make / model</th>
+          <th class="col-thumb" aria-hidden="true"></th>
+          <th class="fleet-head-id">Fleet ID</th><th class="col-opt fleet-head-rego">Registration</th><th class="col-model">Make / model</th>
           <th>Left the fleet</th><th class="num col-opt">Costs on record</th><th class="num col-opt">Documents</th>
-          <th class="col-action"><span class="hide">Actions</span></th>
+          <th><span class="hide">Actions</span></th>
         </tr></thead>
         <tbody id="f-body"></tbody>
       </table></div>`
@@ -249,16 +254,22 @@ AD.views.fleet = (function () {
       const body = root.querySelector('#f-body');
       if (!body) return;
       root.querySelector('#f-count').textContent = `${shown.length} of ${arch.length}`;
-      body.innerHTML = shown.map((v) => `
-        <tr data-href="#/vehicle/${encodeURIComponent(v.id)}">
-          <td><a href="#/vehicle/${encodeURIComponent(v.id)}"><b>${esc(v.id)}</b></a>${v.hired ? ' <span class="flag flag-muted">Hired</span>' : ''}</td>
-          <td class="col-opt">${esc(v.rego || '')}</td>
-          <td class="col-model">${esc([v.make, (v.model || '').split(' — ')[0]].filter(Boolean).join(' '))}</td>
+      body.innerHTML = shown.map((v) => {
+        // Same picture and model line as the Fleet register.
+        const [model, spec] = (v.model || '').split(' — ');
+        const art = (AD.art && AD.art.forVehicle(v, 52)) || `<span class="fleet-thumb-icon">${I.truck}</span>`;
+        return `
+        <tr class="row-link" data-href="#/vehicle/${encodeURIComponent(v.id)}" title="Open ${esc(v.id)}">
+          <td class="col-thumb"><span class="fleet-thumb">${art}</span></td>
+          <td class="fleet-cell-id"><a class="id" href="#/vehicle/${encodeURIComponent(v.id)}">${esc(v.id)}</a><span class="t2 only-mobile">${esc(v.rego || '')}</span>${v.hired ? '<span class="t2">Hired</span>' : ''}</td>
+          <td class="col-opt fleet-cell-rego">${esc(v.rego || '')}</td>
+          <td class="fleet-cell-model">${esc(v.make || '')} ${esc(model || '')}<span class="t2">${esc(v.year || '')}${spec ? ' · ' + esc(spec) : ''}</span></td>
           <td>${esc(AD.vehicleArchive.label(v))}</td>
           <td class="num col-opt">${L.fmtAUD(costOf(v))}</td>
           <td class="num col-opt">${docsOf(v)}</td>
-          <td class="col-action"><button type="button" class="btn btn-ghost btn-sm" data-restore="${esc(v.id)}">Restore</button></td>
-        </tr>`).join('') || `<tr><td colspan="7" class="empty">No archived vehicle matches “${esc(st.q)}”.</td></tr>`;
+          <td><button type="button" class="btn btn-ghost btn-sm" data-restore="${esc(v.id)}">Restore</button></td>
+        </tr>`;
+      }).join('') || `<tr><td colspan="8" class="empty">No archived vehicle matches “${esc(st.q)}”.</td></tr>`;
       body.querySelectorAll('[data-restore]').forEach((b) => (b.onclick = (e) => {
         e.stopPropagation();
         AD.vehicleArchive.restore(AD.store.get('vehicles', b.dataset.restore), () => draw());

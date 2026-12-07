@@ -287,6 +287,12 @@ table.data { width: 100%; border-collapse: collapse; font-size: 14.5px; }
 .fleet-table .fleet-col-company { width: 190px; }
 .fleet-table .fleet-col-docs { width: 150px; }
 .fleet-table .fleet-col-attn { width: auto; }
+/* Archived vehicles: same picture, ID, rego and model columns as the register */
+.fleet-table-archived { min-width: 1100px; }
+.fleet-table .fleet-col-left { width: auto; }
+.fleet-table .fleet-col-cost { width: 160px; }
+.fleet-table .fleet-col-ndocs { width: 120px; }
+.fleet-table .fleet-col-restore { width: 110px; }
 .fleet-cell-id, .fleet-cell-rego, .fleet-cell-status { white-space: nowrap; }
 .fleet-cell-model { overflow: hidden; text-overflow: ellipsis; }
 .fleet-attn-cols {
