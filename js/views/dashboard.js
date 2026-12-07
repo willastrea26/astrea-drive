@@ -561,6 +561,12 @@ AD.views.dashboard = (function () {
       const d = daysTo(x.nextInspection);
       if (d != null && d <= WEEK) kit.push({ v: { id: x.name || x.type || x.id }, what: 'inspection', d, href: '#/equipment-register' });
     });
+    // Sydney Water standpipe meter readings (every 3 months).
+    (AD.store.all('standpipes') || []).forEach((x) => {
+      if (x.status === 'Returned') return;
+      const d = daysTo(x.nextReadingDue);
+      if (d != null && d <= WEEK) kit.push({ v: { id: 'Standpipe ' + x.meterNumber }, what: 'meter reading', d, href: '#/safety-equipment?type=standpipes' });
+    });
     kit.sort((a, c) => a.d - c.d);
     if (kit.length) {
       const k = kit[0], late = kit.some((x) => x.d < 0);

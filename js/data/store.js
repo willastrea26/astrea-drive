@@ -92,7 +92,7 @@ AD.store = (function () {
     const rollingSince = new Date(Date.now() - 40 * 86400000).toISOString().slice(0, 10);
     const yearSince = new Date().getFullYear() + '-01-01';
     const dailySince = rollingSince < yearSince ? rollingSince : yearSince;
-    const [results, readings, workHours, tripStats, workDaily, fuel, vehicleCosts, syncLog, employees, employeeDocs, techDevices, equipment, employeeRates] = await Promise.all([
+    const [results, readings, workHours, tripStats, workDaily, fuel, vehicleCosts, syncLog, employees, employeeDocs, techDevices, equipment, employeeRates, standpipes, standpipeReadings, standpipeMoves] = await Promise.all([
       Promise.all(TABLES.map(query)),
       loadOptional('odometer_readings', (q) => q.gte('readDate', since), '*', ['id']),
       loadOptional('vehicle_work_hours', (q) => q),
@@ -119,7 +119,11 @@ AD.store = (function () {
       loadOptional('equipment', (q) => q),
       // Employee rates — optional until create-employee-rates.sql is run, and
       // RESTRICTED: people not on the rates_viewers list just get no rows.
-      loadOptional('employee_rates', (q) => q)
+      loadOptional('employee_rates', (q) => q),
+      // Standpipe register — optional until create-standpipes.sql is run.
+      loadOptional('standpipes', (q) => q),
+      loadOptional('standpipe_readings', (q) => q, '*', ['id']),
+      loadOptional('standpipe_moves', (q) => q, '*', ['id'])
     ]);
     const next = {};
     results.forEach((r, i) => {
@@ -138,6 +142,9 @@ AD.store = (function () {
     next.tech_devices = techDevices;
     next.equipment = equipment;
     next.employee_rates = employeeRates;
+    next.standpipes = standpipes;
+    next.standpipe_readings = standpipeReadings;
+    next.standpipe_moves = standpipeMoves;
     next.toll_entries = db.toll_entries || [];   // loaded on demand (loadTolls), kept across refreshes
     db = next;
     emit('*');

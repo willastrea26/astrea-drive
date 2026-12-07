@@ -19,7 +19,8 @@ AD.views['safety-equipment'] = (function () {
   const TABS = [
     { key: 'power-tools', label: 'Power & motor tools', icon: I.gauge },
     { key: 'first-aid', label: 'First aid kits', icon: I.firstAid },
-    { key: 'fire-extinguishers', label: 'Fire extinguishers', icon: I.fireExt }
+    { key: 'fire-extinguishers', label: 'Fire extinguishers', icon: I.fireExt },
+    { key: 'standpipes', label: 'Standpipes', icon: I.droplet }
   ];
   let root = null, active = TABS[0].key;
 
