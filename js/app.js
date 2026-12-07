@@ -15,8 +15,7 @@ AD.views = AD.views || {};
     { route: 'fleet', label: 'Fleet register', icon: I.truck },
     { route: 'maintenance', label: 'Maintenance', icon: I.wrench },
     { route: 'defects', label: 'Defects', icon: I.alert, count: () => AD.logic.openDefects().length },
-    { route: 'power-tools', label: 'Power & motor tools', icon: I.gauge },
-    { route: 'safety-equipment', label: 'Safety equipment', icon: I.shield },
+    { route: 'safety-equipment', label: 'Compliance registers', icon: I.shield },
     { route: 'workshops', label: 'Workshops', icon: I.garage },
     { route: 'cost-sheet', label: 'Cost sheet', icon: I.receipt },
     { group: 'Vac trucks' },
@@ -64,6 +63,13 @@ AD.views = AD.views || {};
 
   function render() {
     const { name, arg, params } = parseHash();
+    // Registers that now live as tabs inside Compliance registers: send old links there.
+    const hub = AD.views['safety-equipment'];
+    if (hub && hub.TABS && hub.TABS.some((t) => t.key === name)) {
+      history.replaceState(null, '', '#/safety-equipment?type=' + encodeURIComponent(name));
+      render();
+      return;
+    }
     const view = AD.views[name] || AD.views.dashboard;
     if (current && current.view.destroy) current.view.destroy();
     AD.ui.closeModal();
