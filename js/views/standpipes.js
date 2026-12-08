@@ -533,15 +533,20 @@ AD.standpipeImport = function (onSaved) {
 AD.views.standpipes = (function () {
   const { esc, pageHeader, dash, modal, toast } = AD.ui;
   const S = AD.standpipes, T = AD.time, I = AD.icons;
-  const SOON_DAYS = 14;
   let root = null;
 
-  function dueState(key) {
-    if (!key) return null;
+  /**
+   * Days until the next reading, as the same coloured chip the fleet register
+   * uses for rego and service: green when well clear, amber within 30 days,
+   * red within 7 days or overdue.
+   */
+  function countdown(key) {
+    if (!key) return '';
     const days = T.daysBetween(T.todayKey(), String(key).slice(0, 10));
-    if (days < 0) return { tone: 'red', text: `Overdue · ${Math.abs(days)}d ago` };
-    if (days <= SOON_DAYS) return { tone: 'amber', text: days === 0 ? 'Due today' : `Due in ${days}d` };
-    return null;
+    const tone = days <= 7 ? 'red' : days <= 30 ? 'amber' : 'green';
+    const plural = (n) => `${n} day${n === 1 ? '' : 's'}`;
+    const text = days < 0 ? `${plural(-days)} overdue` : days === 0 ? 'Due today' : `${plural(days)} to go`;
+    return `<span class="attn-chip attn-${tone}" style="margin-top:4px" title="Readings due ${esc(T.fmtKey(String(key).slice(0, 10)))}"><span class="attn-chip-ico">${I.calendar}</span><span class="attn-chip-txt">${text}</span></span>`;
   }
   const truckCell = (vid) => {
     if (!vid) return '<span class="muted">Depot</span>';
@@ -590,14 +595,14 @@ AD.views.standpipes = (function () {
         </tr></thead>
         <tbody>
           ${pipes.map((p) => {
-            const last = S.latest(p.id), due = p.status === 'Returned' ? null : dueState(p.nextReadingDue);
+            const last = S.latest(p.id), due = p.status === 'Returned' ? '' : countdown(p.nextReadingDue);
             return `<tr${p.status === 'Returned' ? ' class="muted"' : ''}>
               <td><span class="id">${esc(p.meterNumber)}</span>${p.permit ? `<span class="t2">Permit ${esc(p.permit)}</span>` : ''}</td>
               <td class="col-opt">${p.status === 'Returned' ? dash : truckCell(p.vehicleId)}</td>
               <td>${esc(p.status || 'In use')}</td>
               <td>${last ? `${S.num(last.reading)}<span class="t2">${T.fmtKey(String(last.readDate).slice(0, 10))}</span>` : '<span class="muted">None yet</span>'}</td>
               <td class="col-opt">${last && last.used != null ? S.num(last.used) : dash}</td>
-              <td>${p.nextReadingDue ? `${T.fmtKey(String(p.nextReadingDue).slice(0, 10))}${due ? ` <span class="flag flag-${due.tone}">· ${due.text}</span>` : ''}` : dash}</td>
+              <td>${p.nextReadingDue ? `${T.fmtKey(String(p.nextReadingDue).slice(0, 10))}${due ? `<div>${due}</div>` : ''}` : dash}</td>
               <td class="col-action col-opt" style="white-space:nowrap">
                 <button class="btn btn-sm btn-ghost" data-hist="${esc(p.id)}">History</button>
                 <button class="btn btn-sm btn-ghost" data-edit="${esc(p.id)}">Edit</button>
