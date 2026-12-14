@@ -1138,30 +1138,25 @@ AD.fleetReportPdf = (function () {
    * straight from the Cost sheet's Cost vs usage (AD.views['cost-sheet'].model)
    * so the report and the app always show the same figures: only days that
    * have BOTH GPS and fuel-card data, spend = fuel card + Linkt tolls +
-   * servicing + repairs over exactly those days, and a vehicle is ranked once
-   * it has READY days of that overlap. Nothing is extrapolated.
+   * servicing + repairs over exactly those days, however many days that is
+   * (the Days column says, starred when short). Nothing is extrapolated.
    */
   function gatherUsage() {
     const model = AD.views && AD.views['cost-sheet'] && AD.views['cost-sheet'].model;
     const owned = AD.store.all('vehicles').filter((v) => !v.hired);
     const gpsVerified = owned.filter((v) => v.odometerSource === 'telematics').length;
-    const empty = { lines: [], collecting: [], medKm: 0, medHr: 0, ownedCount: owned.length, gpsVerified, ready: 28, steady: 60 };
+    const empty = { lines: [], medKm: 0, medHr: 0, ownedCount: owned.length, gpsVerified, steady: 60 };
     if (!model) return empty;
-    const READY = model.READY_USAGE_DAYS, STEADY = model.STEADY_USAGE_DAYS;
+    const STEADY = model.STEADY_USAGE_DAYS;
     const kmRes = model.usageMeasures('km');
     const byKm = new Map(kmRes.list.map((m) => [m.v.id, m]));
     const byHr = new Map(model.usageMeasures('hr').list.map((m) => [m.v.id, m]));
     const ids = [...new Set([...byKm.keys(), ...byHr.keys()])];
-    const lines = [], collecting = [];
+    const lines = [];
     ids.forEach((id) => {
       const k = byKm.get(id), h = byHr.get(id);
       const ready = (k && k.state === 'ready') || (h && h.state === 'ready');
-      const base = (k && k.state !== 'waiting' ? k : null) || (h && h.state !== 'waiting' ? h : null);
-      if (!base) return;
-      if (!ready) {
-        if (base.state === 'collecting') collecting.push({ id, span: base.span, readyBy: T.addDays(base.fromKey, READY - 1), cut: base.cut, reach: base.reach });
-        return;
-      }
+      if (!ready) return;
       const m = (k && k.state === 'ready') ? k : h;
       lines.push({
         id, type: m.v.type, from: m.fromKey, to: m.toKey, span: m.span,
@@ -1185,7 +1180,6 @@ AD.fleetReportPdf = (function () {
     });
     // Highest cost per engine hour first (the fairer measure for vac trucks), then per km.
     lines.sort((a, b) => (b.perHr || 0) - (a.perHr || 0) || (b.perKm || 0) - (a.perKm || 0));
-    collecting.sort((a, b) => b.span - a.span);
     // Tolls only go as far as the latest Linkt statement (as the Cost sheet says).
     let tollNote = '';
     if (kmRes.tollReach && lines.length) {
@@ -1194,7 +1188,7 @@ AD.fleetReportPdf = (function () {
       if (kmRes.tollReach < minFrom) tollNote = `Tolls aren't in these figures yet: the latest Linkt statement ends ${T.fmtKey(kmRes.tollReach)}, before the days measured.`;
       else if (kmRes.tollReach < maxTo) tollNote = `Tolls are counted to ${T.fmtKey(kmRes.tollReach)} (the latest Linkt statement); later days are fuel, servicing and repairs only.`;
     }
-    return { lines, collecting, medKm, medHr, ownedCount: owned.length, gpsVerified, ready: READY, steady: STEADY, tollNote };
+    return { lines, medKm, medHr, ownedCount: owned.length, gpsVerified, steady: STEADY, tollNote };
   }
 
   /**
@@ -1266,7 +1260,7 @@ AD.fleetReportPdf = (function () {
   function usagePage(g, data) {
     const P = data.period;
     const gps = data.gps || { list: [], km: 0, hrs: 0, worked: 0, tracked: 0 };
-    const u = data.usage || { lines: [], collecting: [], ownedCount: 0, gpsVerified: 0, ready: 28, steady: 60 };
+    const u = data.usage || { lines: [], ownedCount: 0, gpsVerified: 0, steady: 60 };
     const n0 = (n) => Math.round(n).toLocaleString('en-AU');
     let y = 30;
     y = heading(g, M.l, y, 'Fleet usage & efficiency',
@@ -1334,21 +1328,10 @@ AD.fleetReportPdf = (function () {
     /* Running cost table. */
     y = subhead(g, M.l, y, 'Running cost per km & per engine hour');
     y = g.text('Fuel, tolls, servicing and repairs over days with both GPS and fuel-card data, highest cost per hour first.', M.l, y, { size: 6.75, color: C.muted }) + 5;
-    // Still building up their READY days of GPS and fuel data side by side.
-    const collectNote = () => {
-      if (!u.collecting.length) return;
-      const first = u.collecting.reduce((a, c) => (c.readyBy < a.readyBy ? c : a), u.collecting[0]);
-      const cut = u.collecting.some((c) => c.cut);
-      y = g.text(`${u.collecting.length} vehicle${u.collecting.length === 1 ? ' is' : 's are'} still collecting data: a vehicle is ranked once it has ${u.ready} days of GPS and fuel-card data side by side, so one tank fill more or less doesn't swing its figure. First ready about ${T.fmtKey(first.readyBy)}${cut ? ', once the fuel statements covering those days are imported' : ''}.`,
-        M.l, y + 1, { size: 8, italic: true, color: C.muted, maxWidth: CONTENT_W, lineHeight: 3.8 }) + 5;
-    };
     if (!u.lines.length) {
-      if (u.collecting.length) collectNote();
-      else {
-        g.text('No GPS-tracked vehicle has daily GPS data matched to fuel-card data yet. Figures appear as the', M.l, y + 1, { size: 9, italic: true, color: C.muted });
-        g.text('nightly sync builds up daily kilometres and engine hours and fuel statements are imported.', M.l, y + 6, { size: 9, italic: true, color: C.muted });
-        y += 16;
-      }
+      g.text('No GPS-tracked vehicle has daily GPS data matched to fuel-card data yet. Figures appear as the', M.l, y + 1, { size: 9, italic: true, color: C.muted });
+      g.text('nightly sync builds up daily kilometres and engine hours and fuel statements are imported.', M.l, y + 6, { size: 9, italic: true, color: C.muted });
+      y += 16;
     } else {
       const cols = [
         { k: 'id', t: 'Vehicle', w: 20, a: 'left' }, { k: 'days', t: 'Days', w: 12, a: 'right' },
@@ -1394,7 +1377,6 @@ AD.fleetReportPdf = (function () {
       y += 5;
       if (u.tollNote) { g.text(u.tollNote, M.l, y + 1, { size: 7, italic: true, color: C.muted }); y += 5; }
       y += 4;
-      collectNote();
 
       /* Replacement watch-list. */
       const watch = u.lines.filter((l) => l.watch);

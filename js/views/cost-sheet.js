@@ -18,8 +18,8 @@ AD.views['cost-sheet'] = (function () {
   const TREND_WEEKS = 12; // Spend over time, weekly mode
   const TREND_MONTHS = 12; // Spend over time, monthly mode
   const PROJ_MONTHS = 6;  // months to project forward from current
-  const READY_USAGE_DAYS = 28;  // Cost vs usage: days of GPS AND fuel data side by side before a vehicle is ranked (about four tank fills)
-  const STEADY_USAGE_DAYS = 60; // beyond this the figure barely moves
+  const STEADY_USAGE_DAYS = 60; // Cost vs usage: beyond this many days of data the figure barely moves
+  const USAGE_BAR_CAP = 4;      // Cost vs usage: bars stop at 4× the median rate, so one short-data outlier can't flatten the rest
   let root = null, start = '', end = '', scope = 'year', period = 'month', usageMode = 'km', trendView = 'split', fuelView = 'fuel';   // trendView: Spend over time as 'split' (each cost) or 'total'
   // The forecast used to be hand-editable; it's now always the average of the
   // actual numbers, so clear any edits a browser still has saved.
@@ -1116,9 +1116,9 @@ AD.views['cost-sheet'] = (function () {
    *    data yet made working vehicles look almost free.
    *  - Spend over exactly those days: fuel card, Linkt tolls (as far as the
    *    latest statement goes), planned servicing and unplanned repairs.
-   *  - Ranked only once a vehicle has READY_USAGE_DAYS of that overlap. A tank
-   *    fill covers about a week, so over two or three weeks one fill more or
-   *    less swings the figure by a third; until then it shows its progress.
+   *  - Every vehicle with use and fuel over those days is ranked, however few
+   *    the days, and says how many days its figure covers. Over a short
+   *    stretch one tank fill more or less swings it, so the reader weighs it.
    * `metric` is 'km', 'hr' or 'fuel' (fuel purchases ÷ km). Independent of the
    * week/month/year selector: it always measures the most recent data.
    */
@@ -1167,7 +1167,7 @@ AD.views['cost-sheet'] = (function () {
       };
       m.spend = metric === 'fuel' ? m.fuelOnly : m.fuel + m.toll + m.planned + m.unplanned;
       m.rate = use > 0 && m.fuelOnly > 0 ? m.spend / use : null;
-      m.state = !(use > 0) ? 'idle' : span < READY_USAGE_DAYS ? 'collecting' : m.fuelOnly > 0 ? 'ready' : 'nofuel';
+      m.state = !(use > 0) ? 'idle' : m.fuelOnly > 0 ? 'ready' : 'nofuel';
       return m;
     }).filter(Boolean);
     return { list, tollReach, anyReach };
@@ -1178,7 +1178,7 @@ AD.views['cost-sheet'] = (function () {
     // or fuel alone per km (with L/100km).
     const useOpt = (key, label) => `<button type="button" data-use="${key}" class="${usageMode === key ? 'on' : ''}">${label}</button>`;
     const usageSwitch = `<div class="seg" role="group" aria-label="Measure">${useOpt('km', 'Cost per km')}${useOpt('hr', 'Cost per hour')}${useOpt('fuel', 'Fuel per km')}</div>`;
-    const READY = READY_USAGE_DAYS, STEADY = STEADY_USAGE_DAYS;
+    const STEADY = STEADY_USAGE_DAYS;
     const HIGH = 1.3, LOW = 0.6;   // 30%+ above the median rate is costly; under 60% of the median use is low use
     const fuelMode = usageMode === 'fuel', perHr = usageMode === 'hr';
     const unit = perHr ? 'hr' : 'km';
@@ -1196,11 +1196,12 @@ AD.views['cost-sheet'] = (function () {
     };
     const drv = (v) => { const n = L.driverName(v.driverId); return n ? `<span class="cs-driver">${esc(n)}</span> · ` : ''; };
     const range = (m) => `${m.span} day${m.span === 1 ? '' : 's'} (${short(m.fromKey)}–${short(m.toKey)})`;
+    const daysOf = (m) => `<b>${m.span} day${m.span === 1 ? '' : 's'}</b> of data (${short(m.fromKey)}–${short(m.toKey)})`;
 
     const { list, tollReach, anyReach } = usageMeasures(usageMode);
     const caption = `<figcaption><span class="viz-sub">${fuelMode
       ? 'Fuel bought on the card ÷ the kilometres the GPS recorded'
-      : `Everything the vehicle cost (fuel card, tolls, servicing and repairs) ÷ the ${perHr ? 'engine hours' : 'kilometres'} the GPS recorded`}, counted only over days that have both GPS and fuel-card data. A vehicle is ranked once it has ${READY} days of that, so one tank fill more or less doesn’t swing its figure. ${perHr ? 'Engine hours count work done parked, so this is the fairer measure for vac trucks.' : fuelMode ? '' : 'Distance suits tippers, utes and anything that earns its keep on the road.'}</span></figcaption>`;
+      : `Everything the vehicle cost (fuel card, tolls, servicing and repairs) ÷ the ${perHr ? 'engine hours' : 'kilometres'} the GPS recorded`}, counted only over days that have both GPS and fuel-card data. Each vehicle shows how many days that covers: the fewer the days, the more one tank fill more or less swings its figure. ${perHr ? 'Engine hours count work done parked, so this is the fairer measure for vac trucks.' : fuelMode ? '' : 'Distance suits tippers, utes and anything that earns its keep on the road.'}</span></figcaption>`;
 
     if (!list.length) {
       return `<section class="section">${head(`${what} · from the daily GPS data`)}
@@ -1209,7 +1210,6 @@ AD.views['cost-sheet'] = (function () {
     }
 
     const ready = list.filter((m) => m.state === 'ready').sort((a, b) => b.rate - a.rate);
-    const collecting = list.filter((m) => m.state === 'collecting').sort((a, b) => b.span - a.span || a.v.id.localeCompare(b.v.id));
     const cant = list.filter((m) => m.state === 'waiting' || m.state === 'nofuel' || m.state === 'idle');
     const parts = fuelMode
       ? [['fuelOnly', 'Fuel', 'cs-seg-fuel', COLOR_FUEL]]
@@ -1230,11 +1230,18 @@ AD.views['cost-sheet'] = (function () {
     // Ranked vehicles: a bar split by spend type, so an expensive vehicle shows why.
     const medRate = ready.length ? median(ready.map((m) => m.rate)) : 0;
     const medUse = ready.length ? median(ready.map((m) => m.perDay)) : 0;
-    const top = Math.max(...ready.map((m) => m.rate), 0.0001);
+    // The scale tops out at USAGE_BAR_CAP× the median: a vehicle with only a few
+    // days of data can come out far dearer, and one bar that long would squash
+    // every other bar to a sliver. A bar past the cap is cut short with a break mark.
+    const maxRate = Math.max(...ready.map((m) => m.rate), 0.0001);
+    const cap = ready.length >= 3 && medRate > 0 ? medRate * USAGE_BAR_CAP : Infinity;
+    const top = Math.min(maxRate, cap);
+    const over = (m) => m.rate > top * 1.0001;
     const stack = (m) => {
       let left = 0;
       return parts.filter(([k]) => m[k] > 0).map(([k, , cls], i) => {
-        const w = (m[k] / m.use / top) * 100;
+        const w = Math.min((m[k] / m.use / top) * 100, 100 - left);
+        if (w <= 0) return '';
         const seg = `<i class="${cls}" style="left:${left}%;width:${w}%;--i:${i}"></i>`;
         left += w;
         return seg;
@@ -1251,25 +1258,13 @@ AD.views['cost-sheet'] = (function () {
       ].join('');
       const sub = fuelMode ? (l100(m) != null ? `${l100(m).toFixed(1)} L/100km` : '') : L.fmtAUD(m.spend);
       const detail = fuelMode
-        ? `${L.fmtAUD(m.fuelOnly)} fuel · ${fmtUse(m.use)} · ${range(m)}`
-        : `${fmtUse(m.use)} · ~${perHr ? `${n0(m.perDay * 7)} hrs` : `${n0(m.perDay * 7)} km`}/week · ${range(m)}`;
+        ? `${daysOf(m)} · ${L.fmtAUD(m.fuelOnly)} fuel · ${fmtUse(m.use)}`
+        : `${daysOf(m)} · ${fmtUse(m.use)} · ~${perHr ? `${n0(m.perDay * 7)} hrs` : `${n0(m.perDay * 7)} km`}/week`;
       return `<a class="cs-row cs-row-art cs-fuelkm-row" href="${vehHref(m.v.id)}" style="--i:${i}" ${tip(m)}>
         ${idCell(m.v)}
-        <span class="cs-hbar cs-stack">${stack(m)}${ready.length > 1 ? `<b class="cs-median" style="left:${(medRate / top) * 100}%"></b>` : ''}</span>
+        <span class="cs-hbar cs-stack${over(m) ? ' cs-hbar-over' : ''}">${stack(m)}${ready.length > 1 ? `<b class="cs-median" style="left:${(medRate / top) * 100}%"></b>` : ''}</span>
         <span class="cs-row-val">${fmtRate(m.rate)}<small>/${unit}</small>${sub ? `<span class="cs-row-sub">${sub}</span>` : ''}</span>
         <span class="cs-row-meta">${drv(m.v)}${chips}${detail}</span>
-      </a>`;
-    });
-
-    // Still collecting: progress toward READY days, and the date it gets there.
-    const collectRows = collecting.map((m, i) => {
-      const target = T.addDays(m.fromKey, READY - 1);
-      const when = m.cut && m.gpsTo >= target ? `ready once fuel data reaches ${short(target)}` : `ready about ${short(target)}`;
-      return `<a class="cs-row cs-row-art cs-fuelkm-row" href="${vehHref(m.v.id)}" style="--i:${ready.length + i}" ${tip(m)}>
-        ${idCell(m.v)}
-        <span class="cs-hbar"><i class="cs-progress" style="width:${Math.min(100, (m.span / READY) * 100)}%"></i></span>
-        <span class="cs-row-val">${m.span}<small> of ${READY} days</small><span class="cs-row-sub">${when}</span></span>
-        <span class="cs-row-meta">${drv(m.v)}so far ${L.fmtAUD(m.spend)}${fuelMode ? ' fuel' : ''} over ${fmtUse(m.use)}${m.cut ? ` · fuel data ends ${short(m.reach)}` : ''}</span>
       </a>`;
     });
 
@@ -1280,7 +1275,7 @@ AD.views['cost-sheet'] = (function () {
         : m.state === 'nofuel'
           ? `${fmtUse(m.use)} over ${range(m)}, but no fuel bought on its card in those days${lastFillNote(m.v)}. Its fuel may be going on a person card.`
           : `No ${perHr ? 'engine hours' : 'distance'} recorded over ${range(m)}.`;
-      return `<a class="cs-row cs-row-art cs-row-muted cs-fuelkm-row" href="${vehHref(m.v.id)}" style="--i:${ready.length + collecting.length + i}"${m.state === 'waiting' ? '' : ' ' + tip(m)}>
+      return `<a class="cs-row cs-row-art cs-row-muted cs-fuelkm-row" href="${vehHref(m.v.id)}" style="--i:${ready.length + i}"${m.state === 'waiting' ? '' : ' ' + tip(m)}>
         ${idCell(m.v)}
         <span class="cs-row-nofuel">${why}</span>
         <span class="cs-row-val">—</span>
@@ -1300,23 +1295,20 @@ AD.views['cost-sheet'] = (function () {
         ${fuelMode
           ? kpi('Median economy', econs.length ? `${median(econs).toFixed(1)}<small class="cs-kpi-unit"> L/100km</small>` : '—', 'litres per 100 km')
           : kpi('Fleet average', `${fmtRate(useSum > 0 ? spendSum / useSum : 0)}<small class="cs-kpi-unit">/${unit}</small>`, `${L.fmtAUD(spendSum)} ÷ ${fmtUse(useSum)}`)}
-        ${kpi('Most expensive', esc(first.v.id), `${fmtRate(first.rate)}/${unit}${ready.length > 1 && medRate > 0 && first.rate / medRate > 1.005 ? ` · ${vsMedian(first.rate / medRate)}` : ''}`)}
+        ${kpi('Most expensive', esc(first.v.id), `${fmtRate(first.rate)}/${unit}${ready.length > 1 && medRate > 0 && first.rate / medRate > 1.005 ? ` · ${vsMedian(first.rate / medRate)}` : ''} · ${first.span} day${first.span === 1 ? '' : 's'} of data`)}
         ${kpi('Days measured', dayLabel, `GPS and fuel side by side · steadier at ${STEADY}+`)}
       </div>`;
       meta = `${what} · ${ready.length} of ${list.length} GPS-tracked vehicle${list.length === 1 ? '' : 's'} ranked`;
     } else {
-      const most = collecting.length ? Math.max(...collecting.map((m) => m.span)) : 0;
       kpis = `<div class="cost-kpis cs-fuelkm-kpis">
         ${kpi('GPS-tracked vehicles', String(list.length), 'with daily GPS data')}
-        ${kpi('Ranked', `0 of ${list.length}`, `each needs ${READY} days of GPS and fuel data`)}
-        ${kpi('Most days so far', most ? `${most}<small class="cs-kpi-unit"> of ${READY}</small>` : '—', collecting.length ? `${esc(collecting[0].v.id)} is closest` : 'none collecting yet')}
         ${kpi('Fuel data up to', anyReach ? T.fmtKey(anyReach) : '—', 'the latest fuel-card import')}
       </div>`;
-      meta = `${what} · collecting data for ${list.length} GPS-tracked vehicle${list.length === 1 ? '' : 's'}`;
+      meta = `${what} · none of ${list.length} GPS-tracked vehicle${list.length === 1 ? '' : 's'} measurable yet`;
     }
 
     // Tolls only go as far as the latest Linkt statement.
-    const measured = ready.concat(collecting);
+    const measured = ready;
     let tollNote = '';
     if (!fuelMode && tollReach && measured.length) {
       const minFrom = measured.reduce((a, m) => (m.fromKey < a ? m.fromKey : a), measured[0].fromKey);
@@ -1328,11 +1320,12 @@ AD.views['cost-sheet'] = (function () {
     const legend = ready.length ? `<p class="cs-legend">
         ${parts.filter(([k]) => ready.some((m) => m[k] > 0)).map(([, label, cls]) => `<span><i class="cs-legend-swatch ${cls}"></i>${label}</span>`).join('')}
         ${ready.length > 1 ? `<span><b class="cs-legend-tick"></b>Median (${fmtRate(medRate)}/${unit})</span>` : ''}
+        ${ready.some(over) ? `<span><i class="cs-legend-swatch cs-legend-over"></i>Bar cut short: over ${USAGE_BAR_CAP}× the median (${fmtRate(top)}/${unit})</span>` : ''}
       </p>` : '';
 
-    const status = (m) => m.state === 'ready' ? 'Ranked' : m.state === 'collecting' ? `Collecting · ${m.span} of ${READY} days`
+    const status = (m) => m.state === 'ready' ? 'Ranked'
       : m.state === 'waiting' ? 'Waiting for fuel data' : m.state === 'nofuel' ? 'No fuel bought' : 'Not used';
-    const tableRows = ready.concat(collecting, cant).map((m) => {
+    const tableRows = ready.concat(cant).map((m) => {
       const has = m.state !== 'waiting';
       return fuelMode
         ? [m.v.id, m.state === 'ready' ? `${fmtRate(m.rate)}/km` : '—', has && l100(m) != null ? l100(m).toFixed(1) : '—',
@@ -1350,8 +1343,6 @@ AD.views['cost-sheet'] = (function () {
         ${caption}
         ${kpis}
         ${rankedRows.length ? `<div class="cs-rows">${topRows(rankedRows)}</div>${legend}` : ''}
-        ${collectRows.length ? `<div class="cs-subhead">${ready.length ? 'Still collecting' : 'Collecting data'} <span class="muted">(${collecting.length} · ranked at ${READY} days)</span></div>
-        <div class="cs-rows">${collectRows.join('')}</div>` : ''}
         ${cantRows.length ? `<div class="cs-subhead">Can’t measure yet <span class="muted">(${cant.length})</span></div>
         <div class="cs-rows">${cantRows.join('')}</div>` : ''}
         ${tollNote ? `<p class="cs-more">${tollNote}</p>` : ''}
@@ -1674,6 +1665,6 @@ AD.views['cost-sheet'] = (function () {
   return {
     title: 'Cost sheet', render, refresh: () => root && draw(),
     // The same figures the Cost sheet shows, for the monthly report, so the two always agree.
-    model: { forecastBasis, yearForecast, usageMeasures, fuelCardCoverage, READY_USAGE_DAYS, STEADY_USAGE_DAYS }
+    model: { forecastBasis, yearForecast, usageMeasures, fuelCardCoverage, STEADY_USAGE_DAYS }
   };
 })();
