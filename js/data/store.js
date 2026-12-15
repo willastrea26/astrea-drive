@@ -37,6 +37,8 @@ AD.store = (function () {
    * it's the one table that grows without bound, so it's capped here.
    */
   const ACTIVITY_LIMIT = 100;
+  const PRESTART_DAYS = 120;
+  const PRESTART_COLS = 'id,vehicleId,form,checkDate,submittedAt,operatorEmail,operatorName,otherOperators,location,readings,fit,unfit,items,damagedCount,comments,defectIds';
 
   function query(t) {
     const q = sb().from(t).select('*');
@@ -92,7 +94,8 @@ AD.store = (function () {
     const rollingSince = new Date(Date.now() - 40 * 86400000).toISOString().slice(0, 10);
     const yearSince = new Date().getFullYear() + '-01-01';
     const dailySince = rollingSince < yearSince ? rollingSince : yearSince;
-    const [results, readings, workHours, tripStats, workDaily, fuel, vehicleCosts, syncLog, employees, employeeDocs, techDevices, equipment, employeeRates, standpipes, standpipeReadings, standpipeMoves] = await Promise.all([
+    const prestartSince = new Date(Date.now() - PRESTART_DAYS * 86400000).toISOString().slice(0, 10);
+    const [results, readings, workHours, tripStats, workDaily, fuel, vehicleCosts, syncLog, employees, employeeDocs, techDevices, equipment, employeeRates, standpipes, standpipeReadings, standpipeMoves, prestarts, operators] = await Promise.all([
       Promise.all(TABLES.map(query)),
       loadOptional('odometer_readings', (q) => q.gte('readDate', since), '*', ['id']),
       loadOptional('vehicle_work_hours', (q) => q),
@@ -123,7 +126,12 @@ AD.store = (function () {
       // Standpipe register — optional until create-standpipes.sql is run.
       loadOptional('standpipes', (q) => q),
       loadOptional('standpipe_readings', (q) => q, '*', ['id']),
-      loadOptional('standpipe_moves', (q) => q, '*', ['id'])
+      loadOptional('standpipe_moves', (q) => q, '*', ['id']),
+      // Pre starts done on the phone — optional until create-prestarts.sql is run.
+      // The last PRESTART_DAYS only, and without the photos and signatures (fetched
+      // when one is opened), so this stays light however many are done.
+      loadOptional('prestarts', (q) => q.gte('checkDate', prestartSince), PRESTART_COLS, ['id']),
+      loadOptional('operators', (q) => q.order('name'))
     ]);
     const next = {};
     results.forEach((r, i) => {
@@ -145,6 +153,8 @@ AD.store = (function () {
     next.standpipes = standpipes;
     next.standpipe_readings = standpipeReadings;
     next.standpipe_moves = standpipeMoves;
+    next.prestarts = prestarts;
+    next.operators = operators;
     next.toll_entries = db.toll_entries || [];   // loaded on demand (loadTolls), kept across refreshes
     db = next;
     emit('*');

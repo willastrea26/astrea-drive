@@ -10,6 +10,7 @@ AD.views.vehicle = (function () {
     { key: 'trips', label: 'Trips', trackedOnly: true },
     { key: 'service', label: 'Maintenance' },
     { key: 'defects', label: 'Defects' },
+    { key: 'prestarts', label: 'Pre starts', prestartOnly: true },
     { key: 'documents', label: 'Documents' },
     { key: 'photos', label: 'Photos' },
     { key: 'costs', label: 'Costs' },
@@ -65,6 +66,8 @@ AD.views.vehicle = (function () {
     }
     const isVac = v.type === 'Vac truck';
     const isTracked = v.odometerSource === 'telematics' || !!netstarAlias(v);
+    const hasPrestart = !!PRESTART[v.type];
+    if (tab === 'prestarts' && !hasPrestart) tab = 'overview';
     if (tab === 'bookings' && !isVac) tab = 'overview';
     if (tab === 'trips' && !isTracked) tab = 'overview';
 
@@ -102,7 +105,7 @@ AD.views.vehicle = (function () {
         </dl>
         <div class="veh-actions">
           ${isVac ? `<a class="btn btn-secondary" href="#/calendar?view=week&truck=${v.id}">${I.calendar} Schedule</a>` : ''}
-          ${PRESTART[v.type] ? `<button class="btn btn-secondary" data-prestart title="The ${esc(PRESTART[v.type].title.toLowerCase())}, with this vehicle's ${esc(PRESTART[v.type].help)} filled in">${I.checkCircle} Pre start checklist</button>` : ''}
+          ${PRESTART[v.type] ? `<button class="btn btn-secondary" data-prestart title="Do a pre start, print the QR sticker for the cab, or get the paper form">${I.checkCircle} Pre start</button>` : ''}
           <button class="btn btn-secondary" data-vehicle-report title="The plant pre-acceptance checklist for this vehicle, with its details filled in, to give a client before a job">${I.file} Vehicle report</button>
           ${v.archived ? '' : `<button class="btn btn-danger" data-archive-vehicle title="Sold, written off or returned: move it out of the fleet but keep its costs and documents">${I.boxOpen} Archive vehicle</button>`}
           <button class="btn btn-primary" data-edit-vehicle>${I.edit} Edit vehicle</button>
@@ -111,7 +114,7 @@ AD.views.vehicle = (function () {
 
       <div class="veh-tabbar">
         <div class="tabs" role="tablist">
-          ${TABS.filter((t) => (!t.vacOnly || isVac) && (!t.trackedOnly || isTracked)).map((t) => `
+          ${TABS.filter((t) => (!t.vacOnly || isVac) && (!t.trackedOnly || isTracked) && (!t.prestartOnly || hasPrestart)).map((t) => `
             <button role="tab" data-tab="${t.key}" class="${tab === t.key ? 'on' : ''}" aria-selected="${tab === t.key}">
               ${esc(t.label)}${counts[t.key] ? `<span class="n">${counts[t.key]}</span>` : ''}
             </button>`).join('')}
@@ -133,7 +136,8 @@ AD.views.vehicle = (function () {
     const repBtn = el.querySelector('[data-vehicle-report]');
     if (repBtn) repBtn.onclick = () => openVehicleReport(v);
     const psBtn = el.querySelector('[data-prestart]');
-    if (psBtn) psBtn.onclick = () => downloadPreStart(v, psBtn);
+    if (psBtn) psBtn.onclick = () => (AD.prestartAdmin ? AD.prestartAdmin.menu(v, (b) => downloadPreStart(v, b)) : downloadPreStart(v, psBtn));
+    if (tab === 'prestarts' && AD.prestartAdmin) AD.prestartAdmin.wireTab(el, v);
     const rangeSel = el.querySelector('#rev-range');
     if (rangeSel) rangeSel.onchange = () => { range = rangeSel.value; fresh = true; draw(); };
 
@@ -550,6 +554,8 @@ AD.views.vehicle = (function () {
       ${services.map((x) => `<tr><td class="nowrap">${T.fmtKey(x.date)}</td><td class="num">${L.fmtKm(x.odometer)}</td>${showHours ? `<td class="num">${x.hours != null && x.hours !== '' ? L.fmtHours(x.hours) : dash}</td>` : ''}<td>${esc(x.type)}${x.notes ? `<span class="t2">${esc(x.notes)}</span>` : ''}</td><td class="col-opt">${x.workshop ? esc(x.workshop) : dash}</td><td class="num">${L.fmtAUD(x.cost)}</td></tr>`).join('') || `<tr><td colspan="${showHours ? 6 : 5}" class="empty">No services recorded.</td></tr>`}
       </tbody></table></div>`;
     }
+
+    if (tab === 'prestarts') return AD.prestartAdmin ? AD.prestartAdmin.tabHtml(v) : '';
 
     if (tab === 'defects') return `
       <div class="tab-tools"><span class="t2">Open defects first</span><button class="btn btn-sm btn-secondary" data-report>${I.plus} Report defect</button></div>

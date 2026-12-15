@@ -62,6 +62,12 @@ AD.views = AD.views || {};
   }
 
   function render() {
+    if (AD.role === 'none') return;   // signed in but not set up: the message stays
+    // Operators only ever get the pre start page (the database stops them
+    // reading anything else anyway; this keeps them off empty pages).
+    if (AD.role === 'operator' && parseHash().name !== 'prestart') {
+      history.replaceState(null, '', '#/prestart');
+    }
     const { name, arg, params } = parseHash();
     // Registers that now live as tabs inside Compliance registers: send old links there.
     const hub = AD.views['safety-equipment'];
@@ -199,10 +205,45 @@ AD.views = AD.views || {};
   // ---------- Boot ----------
   let pollTimer = null;
 
+  /**
+   * What this sign-in may do: { role: 'admin' | 'operator' | null, name }.
+   * Null when the my_access() function isn't there yet (create-prestarts.sql
+   * not run): everyone signed in is then treated as before, as office staff.
+   */
+  async function getAccess() {
+    try {
+      const { data, error } = await AD.sb.rpc('my_access');
+      return error ? null : data;
+    } catch (e) { return null; }
+  }
+
+  function setRole(role) {
+    AD.role = role;
+    document.body.classList.toggle('operator-mode', role === 'operator' || role === 'none');
+  }
+
   async function enterApp(session) {
     showApp();
     AD.currentUserEmail = session.user.email || '';
     $('#user-tag').textContent = session.user.email;
+    const access = await getAccess();
+    if (access && access.role === 'operator') {
+      // Pre starts only: no fleet data is loaded (the database wouldn't
+      // return any), no polling, no navigation.
+      clearInterval(pollTimer);
+      setRole('operator');
+      AD.operator = { name: access.name || '', email: AD.currentUserEmail };
+      init();
+      return;
+    }
+    if (access && access.role !== 'admin') {
+      setRole('none');
+      $('#view').innerHTML = `<div class="ps"><div class="ps-note ps-note-bad"><b>${AD.ui.esc(AD.currentUserEmail)} isn't set up for Astrea Drive.</b> Ask the office to add you, then sign in again.</div>
+        <button type="button" class="btn btn-secondary ps-block" id="noaccess-signout">Sign out</button></div>`;
+      $('#noaccess-signout').onclick = () => AD.auth.signOut();
+      return;
+    }
+    setRole('admin');
     try {
       await AD.store.load();
     } catch (e) {
@@ -215,7 +256,7 @@ AD.views = AD.views || {};
     clearInterval(pollTimer);
     pollTimer = setInterval(() => AD.store.load().catch(() => {}), 45000);
     document.addEventListener('visibilitychange', () => {
-      if (!document.hidden) AD.store.load().catch(() => {});
+      if (!document.hidden && AD.role === 'admin') AD.store.load().catch(() => {});
     });
   }
 

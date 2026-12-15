@@ -1,0 +1,465 @@
+/*
+ * Pre start on the phone: #/prestart/<vehicleId> (what each machine's QR code
+ * opens) and #/prestart (pick the machine). Used by operators — who see only
+ * this page — and by office staff.
+ *
+ * The machine's details come from the prestart_vehicle() database function
+ * rather than the store, because operators can't read the vehicles table.
+ * Submitting inserts one prestarts row; the database stamps who and when,
+ * raises a defect for each Damaged check (with its note and photos) and logs
+ * it (see supabase/create-prestarts.sql).
+ *
+ * Answers are kept on the phone as a draft while being filled in, so a
+ * dropped signal or a closed tab doesn't lose them. Photos and signatures
+ * aren't kept in the draft (too big for the phone's storage).
+ */
+window.AD = window.AD || {};
+AD.views = AD.views || {};
+
+AD.views.prestart = (function () {
+  const { esc, toast } = AD.ui;
+  const I = AD.icons;
+  const T = AD.time;
+  const F = AD.prestartForms;
+  const MAX_PHOTOS_PER_CHECK = 3;
+  const MAX_PAYLOAD_CHARS = 9e6;        // ~6 MB of photos; well past a normal pre start
+  const NAME_KEY = 'ad-prestart-name';
+  // Per person as well as per machine: a shared phone mustn't show one
+  // operator's half-done answers to the next.
+  const DRAFT_PREFIX = 'ad-prestart-draft:';
+  const draftKey = (id) => `${DRAFT_PREFIX}${String(AD.currentUserEmail || '').toLowerCase()}:${id}`;
+  function dropOldDrafts() {
+    try {
+      const today = T.todayKey();
+      for (let i = localStorage.length - 1; i >= 0; i--) {
+        const k = localStorage.key(i);
+        if (!k || !k.startsWith(DRAFT_PREFIX)) continue;
+        let d = null;
+        try { d = JSON.parse(localStorage.getItem(k)); } catch (e) { /* unreadable: drop it */ }
+        if (!d || d.date !== today) localStorage.removeItem(k);
+      }
+    } catch (e) { /* storage unavailable */ }
+  }
+
+  let root = null;
+  let session = 0;                      // guards async loads against a newer render
+
+  const isOperator = () => AD.role === 'operator';
+  const fmtNum = (n) => Number(n).toLocaleString('en-AU');
+  const notSetUp = (e) => /prestart|my_access|42P01|42883|PGRST202|PGRST205|schema cache|could not find|does not exist/i.test(String((e && (e.message || e.details || e.code)) || e));
+
+  function signOutLink() {
+    return isOperator() ? `<button type="button" class="ps-signout" data-ps-signout>${I.logout} Sign out</button>` : '';
+  }
+  function wireSignOut(el) {
+    const b = el.querySelector('[data-ps-signout]');
+    if (b) b.onclick = () => AD.auth.signOut();
+  }
+
+  // ---------------------------------------------------------------- picker
+  async function renderPicker(el) {
+    const my = ++session;
+    el.innerHTML = `<div class="ps"><header class="ps-head">
+        <div class="ps-kicker">Pre start ${signOutLink()}</div>
+        <h1>Pick the machine</h1>
+        <p class="ps-sub">Or scan the QR code on it with your phone's camera.</p>
+      </header><p class="ps-loading">Loading machines…</p></div>`;
+    wireSignOut(el);
+    let list;
+    try {
+      const { data, error } = await AD.sb.rpc('prestart_vehicles');
+      if (error) throw error;
+      list = data || [];
+    } catch (e) {
+      if (my !== session) return;
+      el.querySelector('.ps-loading').outerHTML = `<div class="ps-note ps-note-bad">${esc(notSetUp(e) ? "Pre starts aren't switched on yet: run supabase/create-prestarts.sql in Supabase." : `Couldn't load the machines: ${e.message || e}`)}</div>`;
+      return;
+    }
+    if (my !== session) return;
+    const groups = F.TYPES.map((type) => [type, list.filter((v) => v.type === type)]).filter(([, vs]) => vs.length);
+    const plural = { Excavator: 'Excavators', 'Vac truck': 'Vac trucks', 'Tipper truck': 'Tipper trucks' };
+    el.querySelector('.ps-loading').outerHTML = list.length ? `
+      <label class="ps-search">${I.search || ''}<input type="search" placeholder="Search plant number or rego" aria-label="Search machines" autocomplete="off"></label>
+      ${groups.map(([type, vs]) => `
+        <section class="ps-sec ps-pick-group"><h2>${esc(plural[type] || type)}</h2>
+          ${vs.map((v) => `<a class="ps-pick" href="#/prestart/${encodeURIComponent(v.id)}" data-q="${esc(`${v.id} ${v.rego} ${v.make} ${v.model}`.toLowerCase())}">
+            <span><b>${esc(v.id)}</b><small>${esc([v.rego && v.rego !== v.id ? v.rego : '', v.make, String(v.model || '').split(' — ')[0], v.hired ? 'Hired' : ''].filter(Boolean).join(' · '))}</small></span>${I.chevR || '›'}</a>`).join('')}
+        </section>`).join('')}` : '<div class="ps-note">No machines are set up for pre starts.</div>';
+    const q = el.querySelector('.ps-search input');
+    if (q) q.oninput = () => {
+      const s = q.value.trim().toLowerCase();
+      el.querySelectorAll('.ps-pick').forEach((a) => { a.hidden = !!s && !a.dataset.q.includes(s); });
+      el.querySelectorAll('.ps-pick-group').forEach((g) => { g.hidden = ![...g.querySelectorAll('.ps-pick')].some((a) => !a.hidden); });
+    };
+  }
+
+  // ---------------------------------------------------------------- signature pad
+  function signaturePad(host, onChange) {
+    host.innerHTML = `<div class="ps-sig"><canvas aria-label="Signature box"></canvas><span class="ps-sig-hint">Sign here with your finger</span>
+      <button type="button" class="ps-sig-clear">Clear</button></div>`;
+    const canvas = host.querySelector('canvas');
+    const hint = host.querySelector('.ps-sig-hint');
+    let ctx = null, dirty = false, drawing = false, last = null, w = 0;
+    function size() {
+      const r = canvas.getBoundingClientRect();
+      if (!r.width) return;
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      w = r.width;
+      canvas.width = Math.round(r.width * dpr);
+      canvas.height = Math.round(r.height * dpr);
+      ctx = canvas.getContext('2d');
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.lineWidth = 2.4; ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.strokeStyle = '#152033';
+      dirty = false; hint.hidden = false;
+    }
+    const pt = (e) => { const r = canvas.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+    canvas.addEventListener('pointerdown', (e) => {
+      if (!ctx || canvas.getBoundingClientRect().width !== w) size();
+      if (!ctx) return;
+      e.preventDefault();
+      try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* capture is a nicety: draw anyway */ }
+      drawing = true; last = pt(e);
+      ctx.beginPath(); ctx.arc(last[0], last[1], 1.1, 0, Math.PI * 2); ctx.fillStyle = '#152033'; ctx.fill();
+    });
+    canvas.addEventListener('pointermove', (e) => {
+      if (!drawing) return;
+      e.preventDefault();
+      const p = pt(e);
+      ctx.beginPath(); ctx.moveTo(last[0], last[1]); ctx.lineTo(p[0], p[1]); ctx.stroke();
+      last = p;
+      if (!dirty) { dirty = true; hint.hidden = true; onChange && onChange(); }
+    });
+    const stop = () => { drawing = false; };
+    canvas.addEventListener('pointerup', stop);
+    canvas.addEventListener('pointercancel', stop);
+    host.querySelector('.ps-sig-clear').onclick = () => { size(); onChange && onChange(); };
+    if (window.ResizeObserver) new ResizeObserver(() => { if (!dirty) size(); }).observe(canvas);
+    size();
+    return {
+      get() {
+        if (!dirty) return '';
+        // Downscale to the box's on-screen size: plenty for a signature, and small.
+        const out = document.createElement('canvas');
+        out.width = Math.round(canvas.getBoundingClientRect().width) || 600;
+        out.height = Math.round(out.width * canvas.height / canvas.width);
+        out.getContext('2d').drawImage(canvas, 0, 0, out.width, out.height);
+        return out.toDataURL('image/png');
+      },
+      isEmpty: () => !dirty
+    };
+  }
+
+  // ---------------------------------------------------------------- the form
+  async function renderForm(el, id) {
+    const my = ++session;
+    el.innerHTML = `<div class="ps"><header class="ps-head"><div class="ps-kicker">Pre start ${signOutLink()}</div><h1>${esc(id)}</h1></header><p class="ps-loading">Loading…</p></div>`;
+    wireSignOut(el);
+    let v;
+    try {
+      const { data, error } = await AD.sb.rpc('prestart_vehicle', { p_id: id });
+      if (error) throw error;
+      v = data;
+    } catch (e) {
+      if (my !== session) return;
+      el.querySelector('.ps-loading').outerHTML = `<div class="ps-note ps-note-bad">${esc(notSetUp(e) ? "Pre starts aren't switched on yet: run supabase/create-prestarts.sql in Supabase." : `Couldn't load ${id}: ${e.message || e}. Check your signal and try again.`)}</div>`;
+      return;
+    }
+    if (my !== session) return;
+    const form = v && F.forType(v.type);
+    if (!form) {
+      el.querySelector('.ps-loading').outerHTML = `<div class="ps-note ps-note-bad">${esc(id)} isn't a machine that does pre starts (or it's been archived).</div>
+        <a class="btn btn-secondary ps-block" href="#/prestart">Pick the machine</a>`;
+      return;
+    }
+    drawForm(el, v, form);
+  }
+
+  function drawForm(el, v, form) {
+    const today = T.todayKey();
+    const opName = isOperator() ? (AD.operator && AD.operator.name) || AD.currentUserEmail : '';
+    let draft = null;
+    try { const d = JSON.parse(localStorage.getItem(draftKey(v.id)) || 'null'); if (d && d.date === today) draft = d.answers; } catch (e) { /* no draft */ }
+    const A = Object.assign({ location: '', otherOperators: '', readings: {}, extras: {}, fit: {}, items: {}, comments: '', operatorName: '' }, draft || {});
+    if (!isOperator() && !A.operatorName) { try { A.operatorName = localStorage.getItem(NAME_KEY) || ''; } catch (e) { /* ignore */ } }
+
+    const model = String(v.model || '').split(' — ')[0];
+    const facts = [
+      v.type !== 'Excavator' && v.rego && v.rego !== v.id ? ['Rego', v.rego] : null,
+      Number(v.nextServiceHours) > 0 ? ['Next service', `${fmtNum(v.nextServiceHours)} hrs`] : null,
+      v.type !== 'Excavator' && Number(v.nextServiceKm) > 0 ? ['Next service', `${fmtNum(v.nextServiceKm)} km`] : null,
+      v.type === 'Vac truck' && v.standpipes ? ['Standpipe', v.standpipes] : null,
+      v.hired ? ['Hired', v.hireCompany || 'Yes'] : null
+    ].filter(Boolean);
+    const last = v.lastPrestart && v.lastPrestart.submittedAt && T.dateKey(v.lastPrestart.submittedAt) === today ? v.lastPrestart : null;
+    const val = (x) => (x == null ? '' : esc(x));
+    const seg = (attr, opts, cur) => `<div class="ps-seg${opts.length > 2 ? ' ps-seg-3' : ''}" role="group">${opts.map((o) =>
+      `<button type="button" ${attr}="${esc(o)}" class="${cur === o ? 'on' : ''}" aria-pressed="${cur === o}">${esc(o)}</button>`).join('')}</div>`;
+
+    el.innerHTML = `<form class="ps" novalidate autocomplete="off">
+      <header class="ps-head">
+        <div class="ps-kicker">${esc(form.label)} ${signOutLink()}</div>
+        <h1>${esc(v.id)}</h1>
+        <p class="ps-sub">${esc([v.make, model, v.capacity].filter(Boolean).join(' · '))}</p>
+        ${facts.length ? `<dl class="ps-facts">${facts.map(([k, x]) => `<div><dt>${esc(k)}</dt><dd>${esc(x)}</dd></div>`).join('')}</dl>` : ''}
+        <p class="ps-who">${I.calendar} ${esc(T.fmtKeyLong ? T.fmtKeyLong(today) : T.fmtKey(today))}${opName ? ` · ${esc(opName)}` : ''}</p>
+      </header>
+      ${last ? `<div class="ps-note">Already done today at ${esc(T.fmtTime(last.submittedAt))} by ${esc(last.operatorName || 'someone')}. You can still do another, e.g. for a second operator or shift.</div>` : ''}
+      ${draft ? `<div class="ps-note">Carrying on from where you left off. Photos and signatures need adding again.</div>` : ''}
+
+      <section class="ps-sec"><h2>Details</h2>
+        ${isOperator() ? '' : `<label class="ps-field" data-need="operatorName"><span>Operator name</span><input name="operatorName" value="${val(A.operatorName)}" autocomplete="name"></label>`}
+        <label class="ps-field" data-need="location"><span>Location</span><input name="location" value="${val(A.location)}" placeholder="Site or address"></label>
+        <label class="ps-field"><span>Additional operator(s) <em>if any</em></span><input name="otherOperators" value="${val(A.otherOperators)}" placeholder="Name/s"></label>
+        ${form.readings.map((r) => `<label class="ps-field" data-need="${r.required ? 'r-' + r.key : ''}"><span>${esc(r.label)}${r.required ? '' : ' <em>optional</em>'}</span>
+          <span class="ps-unit"><input name="r-${r.key}" inputmode="decimal" value="${val(A.readings[r.key])}">${r.unit ? `<i>${esc(r.unit)}</i>` : ''}</span></label>`).join('')}
+        ${form.extras.map((x) => `<label class="ps-field"><span>${esc(x.label)}</span><input name="x-${x.key}" value="${val(A.extras[x.key])}" placeholder="${esc(x.placeholder || '')}"></label>`).join('')}
+      </section>
+
+      <section class="ps-sec"><h2>Fit for duty</h2>
+        ${form.fit.map((f, i) => `<div class="ps-q" data-fit="${i}"><p>${esc(f.q)}</p>${seg('data-ans', ['Yes', 'No'], A.fit[i])}<p class="ps-warn" hidden></p></div>`).join('')}
+        <div class="ps-note ps-note-bad" data-unfit hidden><b>Don't operate ${esc(v.id)}.</b> You've answered Yes to one of the first ${F.UNFIT_COUNT} questions: contact management now to tell them you're unfit for duty. You can still send this pre start so it's recorded.</div>
+      </section>
+
+      <section class="ps-sec"><h2>Checks</h2>
+        <p class="ps-hint">Tap <b>Check</b> if it's OK. Tap <b>Damaged</b> to say what's wrong and add a photo; a defect is raised for the workshop.</p>
+        ${form.items.map((it) => {
+          const a = A.items[it.n] || {};
+          const opts = ['Check', 'Damaged'].concat(it.na ? [it.na] : []);
+          return `<div class="ps-item" data-n="${esc(it.n)}">
+            <div class="ps-item-head"><span class="ps-n">${esc(it.n)}</span><div><b>${esc(it.title)}</b>${it.detail ? `<span>${esc(it.detail)}</span>` : ''}</div></div>
+            ${seg('data-res', opts, a.result)}
+            <div class="ps-dmg" ${a.result === 'Damaged' ? '' : 'hidden'}>
+              <label class="ps-field"><span>What's wrong?</span><textarea rows="2" data-note>${val(a.note)}</textarea></label>
+              <div data-photos></div>
+            </div>
+            ${it.declaration ? `<div class="ps-decl" ${a.result === 'Check' ? '' : 'hidden'}><span class="ps-decl-lbl">Sign the declaration</span><div data-decl-sig></div></div>` : ''}
+          </div>`;
+        }).join('')}
+      </section>
+
+      <section class="ps-sec"><h2>Other comments</h2>
+        <label class="ps-field"><span>Any other fault or defect found during the checks or the work <em>optional</em></span><textarea rows="3" name="comments">${val(A.comments)}</textarea></label>
+        <div data-comment-photos></div>
+      </section>
+
+      <section class="ps-sec"><h2>Sign off</h2>
+        <p class="ps-hint">If 2 operators, both sign in the box.</p>
+        <div data-sig></div>
+      </section>
+
+      <div class="ps-note ps-note-bad" data-error hidden></div>
+      <button type="submit" class="btn btn-primary ps-submit">Send pre start</button>
+      <p class="ps-progress" data-progress></p>
+    </form>`;
+    wireSignOut(el);
+
+    const formEl = el.querySelector('form');
+    const pickers = {};
+    const photoHost = (n) => formEl.querySelector(`.ps-item[data-n="${n}"] [data-photos]`);
+    const ensurePicker = (n) => {
+      if (!pickers[n]) pickers[n] = AD.ui.photoPicker(photoHost(n), [], { label: 'Photo', max: MAX_PHOTOS_PER_CHECK });
+      return pickers[n];
+    };
+    const commentPhotos = AD.ui.photoPicker(formEl.querySelector('[data-comment-photos]'), [], { label: 'Comment photo', max: 4 });
+    const sig = signaturePad(formEl.querySelector('[data-sig]'), () => clearMissing(formEl.querySelector('[data-sig]')));
+    const declItem = form.items.find((x) => x.declaration);
+    const declSig = declItem ? signaturePad(formEl.querySelector('[data-decl-sig]'), () => clearMissing(formEl.querySelector('[data-decl-sig]'))) : null;
+    Object.keys(A.items).forEach((n) => { if (A.items[n] && A.items[n].result === 'Damaged' && photoHost(n)) ensurePicker(n); });
+
+    // --- draft
+    let saveTimer = null;
+    const saveDraft = () => {
+      clearTimeout(saveTimer);
+      saveTimer = setTimeout(() => {
+        try { localStorage.setItem(draftKey(v.id), JSON.stringify({ date: today, answers: A })); } catch (e) { /* storage full: carry on */ }
+      }, 300);
+    };
+    const clearMissing = (node) => { const w = node && node.closest('.ps-missing'); if (w) w.classList.remove('ps-missing'); };
+
+    // --- fit for duty
+    function showFit() {
+      let unfit = false;
+      form.fit.forEach((f, i) => {
+        const ans = A.fit[i];
+        const warn = formEl.querySelector(`[data-fit="${i}"] .ps-warn`);
+        const bad = ans === f.bad;
+        if (i < F.UNFIT_COUNT) { if (bad) unfit = true; warn.hidden = true; return; }
+        warn.hidden = !bad;
+        warn.textContent = bad ? (/trained/i.test(f.q) ? "Don't operate it until you're trained and authorised. Tell your supervisor." : 'Tell your supervisor before you start.') : '';
+      });
+      formEl.querySelector('[data-unfit]').hidden = !unfit;
+    }
+    formEl.querySelectorAll('[data-fit]').forEach((q) => {
+      const i = Number(q.dataset.fit);
+      q.querySelectorAll('[data-ans]').forEach((b) => b.onclick = () => {
+        A.fit[i] = b.dataset.ans;
+        q.querySelectorAll('[data-ans]').forEach((x) => { x.classList.toggle('on', x === b); x.setAttribute('aria-pressed', String(x === b)); });
+        q.classList.remove('ps-missing');
+        showFit(); progress(); saveDraft();
+      });
+    });
+
+    // --- checks
+    formEl.querySelectorAll('.ps-item').forEach((card) => {
+      const n = card.dataset.n;
+      const dmg = card.querySelector('.ps-dmg');
+      const decl = card.querySelector('.ps-decl');
+      card.querySelectorAll('[data-res]').forEach((b) => b.onclick = () => {
+        const r = b.dataset.res;
+        A.items[n] = Object.assign({}, A.items[n], { result: r });
+        card.querySelectorAll('[data-res]').forEach((x) => { x.classList.toggle('on', x === b); x.setAttribute('aria-pressed', String(x === b)); });
+        card.classList.remove('ps-missing');
+        card.classList.toggle('ps-item-bad', r === 'Damaged');
+        dmg.hidden = r !== 'Damaged';
+        if (r === 'Damaged') { ensurePicker(n); const t = dmg.querySelector('textarea'); if (!t.value) setTimeout(() => t.focus(), 50); }
+        if (decl) decl.hidden = r !== 'Check';
+        progress(); saveDraft();
+      });
+      card.classList.toggle('ps-item-bad', (A.items[n] || {}).result === 'Damaged');
+      const note = card.querySelector('[data-note]');
+      note.oninput = () => { A.items[n] = Object.assign({}, A.items[n], { note: note.value }); note.closest('.ps-field').classList.remove('ps-missing'); saveDraft(); };
+    });
+
+    // --- text fields
+    formEl.querySelectorAll('input[name], textarea[name]').forEach((inp) => {
+      inp.addEventListener('input', () => {
+        const k = inp.name;
+        if (k.startsWith('r-')) A.readings[k.slice(2)] = inp.value;
+        else if (k.startsWith('x-')) A.extras[k.slice(2)] = inp.value;
+        else A[k] = inp.value;
+        clearMissing(inp);
+        saveDraft();
+      });
+    });
+
+    function progress() {
+      const done = form.items.filter((it) => A.items[it.n] && A.items[it.n].result).length;
+      formEl.querySelector('[data-progress]').textContent = `${done} of ${form.items.length} checks done`;
+    }
+    showFit(); progress();
+
+    // --- submit
+    const num = (s) => { const t = String(s == null ? '' : s).replace(/[,\s]/g, ''); return t === '' ? null : Number(t); };
+    function validate() {
+      const miss = [];
+      const need = (node, msg) => { if (node) node.classList.add('ps-missing'); miss.push([node, msg]); };
+      formEl.querySelectorAll('.ps-missing').forEach((x) => x.classList.remove('ps-missing'));
+      if (!isOperator() && !String(A.operatorName || '').trim()) need(formEl.querySelector('[data-need="operatorName"]'), 'Enter the operator name.');
+      if (!String(A.location || '').trim()) need(formEl.querySelector('[data-need="location"]'), 'Enter the location.');
+      form.readings.forEach((r) => {
+        const x = num(A.readings[r.key]);
+        const node = formEl.querySelector(`[name="r-${r.key}"]`).closest('.ps-field');
+        if (x == null) { if (r.required) need(node, `Enter the ${r.label.toLowerCase()}.`); }
+        else if (!Number.isFinite(x) || x < 0) need(node, `The ${r.label.toLowerCase()} must be a number.`);
+      });
+      const fitGap = form.fit.findIndex((f, i) => !A.fit[i]);
+      if (fitGap >= 0) form.fit.forEach((f, i) => { if (!A.fit[i]) need(formEl.querySelector(`[data-fit="${i}"]`), i === fitGap ? 'Answer every fit for duty question.' : null); });
+      const open = form.items.filter((it) => !(A.items[it.n] && A.items[it.n].result));
+      open.forEach((it, i) => need(formEl.querySelector(`.ps-item[data-n="${it.n}"]`), i ? null : `Tap Check or Damaged for ${open.map((x) => x.n).join(', ')}.`));
+      form.items.forEach((it) => {
+        const a = A.items[it.n] || {};
+        if (a.result === 'Damaged' && !String(a.note || '').trim()) need(formEl.querySelector(`.ps-item[data-n="${it.n}"] [data-note]`).closest('.ps-field'), `Say what's wrong with ${it.n}. ${it.title}.`);
+      });
+      if (declItem && (A.items[declItem.n] || {}).result === 'Check' && declSig.isEmpty()) need(formEl.querySelector('[data-decl-sig]').closest('.ps-decl'), `Sign the ${declItem.title.toLowerCase()}.`);
+      if (sig.isEmpty()) need(formEl.querySelector('[data-sig]'), 'Sign off at the bottom.');
+      return miss;
+    }
+
+    let sending = false;
+    formEl.onsubmit = async (e) => {
+      e.preventDefault();
+      if (sending) return;
+      const errBox = formEl.querySelector('[data-error]');
+      const miss = validate();
+      if (miss.length) {
+        errBox.innerHTML = `<b>Not sent yet:</b><ul>${miss.filter(([, m]) => m).map(([, m]) => `<li>${esc(m)}</li>`).join('')}</ul>`;
+        errBox.hidden = false;
+        const first = miss[0][0];
+        if (first) first.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        return;
+      }
+      errBox.hidden = true;
+      const photos = {};
+      Object.keys(pickers).forEach((n) => { if ((A.items[n] || {}).result === 'Damaged') { const p = pickers[n].get(); if (p.length) photos[n] = p; } });
+      const cp = commentPhotos.get();
+      if (cp.length) photos.comments = cp;
+      const row = {
+        id: AD.store.uid('ps'),
+        vehicleId: v.id,
+        form: form.key,
+        checkDate: today,
+        operatorEmail: AD.currentUserEmail || '',
+        operatorName: isOperator() ? opName : String(A.operatorName || '').trim(),
+        otherOperators: String(A.otherOperators || '').trim(),
+        location: String(A.location || '').trim(),
+        readings: Object.assign(
+          Object.fromEntries(form.readings.map((r) => [r.key, num(A.readings[r.key])]).filter(([, x]) => x != null)),
+          Object.fromEntries(form.extras.map((x) => [x.key, String(A.extras[x.key] || '').trim()]).filter(([, x]) => x)),
+          v.type === 'Vac truck' && v.standpipes ? { standpipeMeter: v.standpipes } : {}
+        ),
+        fit: form.fit.map((f, i) => ({ q: f.q, answer: A.fit[i] })),
+        items: form.items.map((it) => {
+          const a = A.items[it.n] || {};
+          return { n: it.n, label: it.title, detail: it.detail, result: a.result, note: a.result === 'Damaged' ? String(a.note || '').trim() : '' };
+        }),
+        comments: String(A.comments || '').trim(),
+        photos,
+        signature: sig.get(),
+        declarationSignature: declSig && (A.items[declItem.n] || {}).result === 'Check' ? declSig.get() : ''
+      };
+      if (JSON.stringify(row).length > MAX_PAYLOAD_CHARS) {
+        errBox.innerHTML = '<b>Not sent yet:</b> too many photos to send in one go. Remove a few and try again.';
+        errBox.hidden = false;
+        return;
+      }
+      const btn = formEl.querySelector('.ps-submit');
+      sending = true; btn.disabled = true; btn.textContent = 'Sending…';
+      try {
+        const { error } = await AD.sb.from('prestarts').insert(row);
+        if (error) throw error;
+      } catch (err) {
+        sending = false; btn.disabled = false; btn.textContent = 'Send pre start';
+        errBox.innerHTML = `<b>Not sent:</b> ${esc(notSetUp(err) ? "pre starts aren't switched on yet (run supabase/create-prestarts.sql)." : /fetch|network|load failed/i.test(String(err.message || err)) ? "no signal. Your answers are kept on this phone: try again when you've got reception." : (err.message || String(err)))}`;
+        errBox.hidden = false;
+        errBox.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        return;
+      }
+      try { localStorage.removeItem(draftKey(v.id)); if (!isOperator()) localStorage.setItem(NAME_KEY, row.operatorName); } catch (e) { /* ignore */ }
+      if (!isOperator() && AD.store.load) AD.store.load().catch(() => {});
+      drawDone(el, v, row);
+    };
+  }
+
+  function drawDone(el, v, row) {
+    const damaged = row.items.filter((it) => it.result === 'Damaged');
+    const unfit = row.fit.slice(0, F.UNFIT_COUNT).some((f) => f.answer === 'Yes');
+    el.innerHTML = `<div class="ps ps-done">
+      <div class="ps-done-ico ${unfit || damaged.length ? 'warn' : ''}">${unfit || damaged.length ? I.alert : I.check}</div>
+      <h1>Pre start sent</h1>
+      <p class="ps-sub">${esc(v.id)} · ${esc(T.fmtDateTime(Date.now()))}</p>
+      ${unfit ? `<div class="ps-note ps-note-bad"><b>Don't operate ${esc(v.id)}.</b> You're unfit for duty: contact management now.</div>` : ''}
+      ${damaged.length ? `<div class="ps-note ps-note-warn">${damaged.length === 1 ? '1 item' : `${damaged.length} items`} marked damaged (${esc(damaged.map((it) => `${it.n}. ${it.label}`).join(', '))}). ${damaged.length === 1 ? 'A defect has' : 'Defects have'} been raised on ${esc(v.id)} for the workshop.</div>` : ''}
+      ${!unfit && !damaged.length ? '<p class="ps-done-ok">All checks OK.</p>' : ''}
+      <a class="btn btn-secondary ps-block" href="#/prestart">Do another pre start</a>
+      ${isOperator() ? '' : `<a class="btn btn-ghost ps-block" href="#/vehicle/${encodeURIComponent(v.id)}?tab=prestarts">See ${esc(v.id)}'s pre starts</a>`}
+      ${signOutLink()}
+    </div>`;
+    wireSignOut(el);
+    window.scrollTo(0, 0);
+  }
+
+  function render(el, params, arg) {
+    root = el;
+    dropOldDrafts();
+    if (arg) renderForm(el, arg); else renderPicker(el);
+  }
+
+  return {
+    title: (arg) => (arg ? `Pre start ${arg}` : 'Pre start'),
+    render,
+    // The store reloads every 45 s for office staff: don't redraw the form
+    // over what's being filled in (or the "sent" screen).
+    refresh() {},
+    destroy() { session++; root = null; }
+  };
+})();

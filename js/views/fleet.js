@@ -296,8 +296,8 @@ AD.views.fleet = (function () {
       : `${owned.length} vehicles · ${vac} vac trucks, ${owned.length - vac} support vehicles`;
 
     const actions = isHired
-      ? `<button class="btn btn-secondary" id="import-docs">${I.file} Import documents from folder</button><button class="btn btn-primary" id="add-veh">${I.plus} Add hired vehicle</button>`
-      : `<button class="btn btn-secondary" id="sync-odo">${I.gauge} Sync GPS data</button><button class="btn btn-link" id="sync-full" title="Pulls the full 30-day history instead of just the last few days — takes up to about a minute">${I.gauge} Full 30-day resync</button><button class="btn btn-primary" id="add-veh">${I.plus} Add vehicle</button>`;
+      ? `<button class="btn btn-secondary" id="import-docs">${I.file} Import documents from folder</button><button class="btn btn-secondary" id="prestarts-hub" title="Today's pre starts, QR codes and operators">${I.qr} Pre starts</button><button class="btn btn-primary" id="add-veh">${I.plus} Add hired vehicle</button>`
+      : `<button class="btn btn-secondary" id="sync-odo">${I.gauge} Sync GPS data</button><button class="btn btn-link" id="sync-full" title="Pulls the full 30-day history instead of just the last few days — takes up to about a minute">${I.gauge} Full 30-day resync</button><button class="btn btn-secondary" id="prestarts-hub" title="Today's pre starts, QR codes and operators">${I.qr} Pre starts</button><button class="btn btn-primary" id="add-veh">${I.plus} Add vehicle</button>`;
     const tableColumns = isHired
       ? `<colgroup>
           <col class="fleet-col-thumb"><col class="fleet-col-id"><col class="fleet-col-rego col-opt">
@@ -348,6 +348,8 @@ AD.views.fleet = (function () {
     bind('#f-q', 'q', 'input'); bind('#f-type', 'type'); bind('#f-status', 'status');
     bind('#f-flag', 'flag'); bind('#f-company', 'company');
     bindSections();
+    const psHub = root.querySelector('#prestarts-hub');
+    if (psHub) psHub.onclick = () => AD.prestartAdmin && AD.prestartAdmin.openHub();
     root.querySelector('#add-veh').onclick = () => AD.vehicleForm(st.section === 'hired' ? { hired: true } : null, (v) => AD.go('vehicle/' + v.id));
     const imp = root.querySelector('#import-docs');
     if (imp) imp.onclick = () => AD.importHiredDocs();
