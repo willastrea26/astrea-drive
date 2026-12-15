@@ -131,11 +131,13 @@ AD.prestartAdmin = (function () {
         const form = F.byKey(p.form) || F.forType(v && v.type);
         const photos = p.photos || {};
         const thumbs = (list) => (list && list.length) ? `<div class="ps-rec-photos">${list.map((src, i) => `<img src="${esc(src)}" alt="Photo ${i + 1}" data-ps-zoom>`).join('')}</div>` : '';
+        const SNAP = { standpipeMeter: ['Standpipe', ''], nextServiceHours: ['Next service due', 'hrs'], nextServiceKm: ['Next service due', 'km'] };
         const readings = Object.entries(p.readings || {}).map(([k, x]) => {
           const r = form && form.readings.find((y) => y.key === k);
           const ex = form && form.extras.find((y) => y.key === k);
-          const label = r ? r.label : ex ? ex.label : k === 'standpipeMeter' ? 'Standpipe' : k;
-          return [label, typeof x === 'number' ? `${fmtNum(x)}${r && r.unit ? ' ' + r.unit : ''}` : x];
+          const unit = r ? r.unit : SNAP[k] ? SNAP[k][1] : '';
+          const label = r ? r.label : ex ? ex.label : SNAP[k] ? SNAP[k][0] : k;
+          return [label, typeof x === 'number' ? `${fmtNum(x)}${unit ? ' ' + unit : ''}` : x];
         });
         const defects = (p.defectIds || []).map((did) => AD.store.get('defects', did)).filter(Boolean);
         body.innerHTML = `
@@ -171,7 +173,7 @@ AD.prestartAdmin = (function () {
         const pdfBtn = body.querySelector('[data-ps-pdf]');
         pdfBtn.onclick = async () => {
           pdfBtn.disabled = true;
-          try { await recordPdf(p, v); } catch (e) { toast(`Couldn't make the PDF: ${e.message || e}`, 'error'); }
+          try { await formPdf(p, v); } catch (e) { toast(`Couldn't make the PDF: ${e.message || e}`, 'error'); }
           pdfBtn.disabled = false;
         };
         body.querySelectorAll('a[href^="#/"]').forEach((a) => a.addEventListener('click', () => close()));
@@ -179,131 +181,297 @@ AD.prestartAdmin = (function () {
     });
   }
 
-  // ---------------------------------------------------------------- record PDF
-  async function recordPdf(p, v) {
-    const [JsPDF, logo] = await Promise.all([loadJsPDF(), loadLogo().catch(() => null)]);
-    const doc = new JsPDF({ unit: 'mm', format: 'a4', compress: true });
-    const form = F.byKey(p.form) || F.forType(v && v.type) || { title: 'Pre Start Checklist', readings: [], extras: [], fit: [] };
-    const W = 210, M = 14, CW = W - 2 * M, BOTTOM = 297 - 18;
-    let y = M;
-    const color = (c) => doc.setTextColor(c[0], c[1], c[2]);
-    const font = (style, size) => { doc.setFont('helvetica', style); doc.setFontSize(size); };
-    const lines = (text, width) => doc.splitTextToSize(pdfText(text), width);
-    const lh = (size) => size * 0.42;
-    const ensure = (h) => { if (y + h > BOTTOM) { doc.addPage(); y = M; } };
-    const heading = (t) => { ensure(14); y += 4; font('bold', 12); color(BLUE); doc.text(pdfText(t), M, y + 4); y += 7; doc.setDrawColor(RULE[0], RULE[1], RULE[2]); doc.setLineWidth(0.2); doc.line(M, y, W - M, y); y += 2; };
+  // ---------------------------------------------------------------- the paper form, filled in
+  // A pre start sent from the phone, written onto the same PDF forms as the
+  // vehicle page's "Paper form" (assets/forms): boxes ticked, answers in their
+  // rows, photo thumbnails and signatures in their boxes. Full-size photos,
+  // and any note too long for its row, go on extra pages at the end.
+  //
+  // Positions are PDF points from the bottom-left of each page, measured from
+  // the forms: label baselines, and the baselines of the tick boxes. If a form
+  // is ever re-made, re-measure them.
+  const PDFLIB_SRC = 'https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js';
+  const loadPdfLib = () => loadScript(PDFLIB_SRC, () => !!window.PDFLib).then(() => window.PDFLib);
+  const BOX = { Check: 252.1, Yes: 252.1, No: 295.1, Damaged: 305.7, NA: 373.5 };   // x of each tick box's glyph
+  const VAL_X = 252, VAL_W = 300, COL_RIGHT = 559.3;
+  const hrs = (x) => (x != null && x !== '' ? `${fmtNum(x)} hrs` : '');
+  const km = (x) => (x != null && x !== '' ? `${fmtNum(x)} km` : '');
+  const commonFields = [
+    [666.5, (p) => `${T.fmtKey(p.checkDate)}   (sent ${T.fmtTime(p.submittedAt)})`],      // Date
+    [639.0, (p) => p.operatorName],                                                       // Operator Name
+    [611.5, (p) => (p.otherOperators ? 'Yes' : 'No')],                                    // Additional Operator (if applicable)
+    [584.0, (p) => p.otherOperators],                                                     // Name/s
+    [528.9, (p) => p.location]                                                            // Location
+  ];
+  const TEMPLATES = {
+    excavator: {
+      pdf: 'assets/forms/excavator-pre-start-checklist.pdf',
+      fields: commonFields.concat([
+        [501.4, (p) => p.vehicleId],                                                                  // Plant Number
+        [446.5, (p, v) => (v ? [v.make, String(v.model || '').split(' — ')[0], v.capacity ? `(${v.capacity})` : ''].filter(Boolean).join(' ') : '')],  // Make / Model
+        [419.0, (p, v, r) => hrs(r.hours)],                                                           // Hour Meter Reading
+        [391.5, (p, v, r) => hrs(r.nextServiceHours)],                                                // Next Service Due at how many hours?
+        [363.0, (p, v, r) => r.attachments]                                                           // Attachments Fitted
+      ]),
+      fit: [[0, 298.5], [0, 268.0], [0, 232.6], [0, 192.4], [0, 157.0], [0, 126.5]],
+      // n: [page, tick box baseline, Note label, Photo label, Signature label (declarations)]
+      items: {
+        1: [1, 766.1, 729.6, 699.1], 2: [1, 642.1, 610.7, 580.0], 3: [1, 518.2, 481.8, 451.3],
+        4: [1, 389.4, 353.0, 322.5], 5: [1, 265.6, 234.0, 203.5], 6: [2, 791.5, 759.9, 729.5],
+        7: [2, 672.5, 641.0, 610.5], 8: [2, 553.5, 522.0, 491.5], 9: [2, 434.5, 402.9, 372.4],
+        10: [2, 315.4, 284.0, 253.5], 11: [2, 186.1, 144.3, 113.7], 12: [3, 791.5, 759.9, 729.5],
+        13: [3, 672.5, 641.0, 610.5], 14: [3, 537.7, 490.4, 412.4, 449.8]
+      },
+      comments: [3, 340.9, 268.1],       // page, top and bottom of the box
+      commentPhoto: [3, 250.7],
+      signOff: [3, 171.6]
+    },
+    heavy: {
+      pdf: 'assets/forms/heavy-vehicle-pre-start-checklist.pdf',
+      fields: commonFields.concat([
+        [501.4, (p, v) => (v && v.rego) || p.vehicleId],                                              // Vehicle Rego
+        [446.5, (p, v, r) => km(r.odometer)],                                                         // Vehicle Odometer
+        [419.0, (p, v, r) => km(r.nextServiceKm)],                                                    // Next service due at how many KMs?
+        [391.5, (p, v, r) => hrs(r.truckHours)],                                                      // Truck Hours
+        [363.9, (p, v, r) => hrs(r.nextServiceHours)],                                                // Next Service Due at how many hours?
+        [336.4, (p, v, r, vac) => (vac ? hrs(r.vacHours) : 'N/A')],                                   // Vac Unit Hours
+        [308.9, (p, v, r, vac) => (vac ? hrs(r.vacServiceDue) : 'N/A')],                              // Vac Unit Service due at how many hours?
+        [281.4, (p, v, r, vac) => (vac ? r.standpipeMeter : 'N/A')],                                  // Stand Pipe Meter Number
+        [253.9, (p, v, r, vac) => (vac ? (r.standpipeReading != null ? fmtNum(r.standpipeReading) : '') : 'N/A')]  // Standpipe Meter Reading
+      ]),
+      fit: [[0, 190.3], [0, 159.9], [0, 124.5], [0, 84.1], [1, 791.5]],
+      items: {
+        1: [1, 700.5, 669.0, 638.5], 2: [1, 581.6, 550.0, 519.5], 3: [1, 462.6, 431.0, 400.5],
+        4: [1, 343.5, 311.9, 281.4], 5: [1, 224.5, 193.0, 162.5], 6: [2, 791.5, 759.9, 729.5],
+        7: [2, 672.5, 641.0, 610.5], 8: [2, 553.5, 522.0, 491.5], 9: [2, 434.5, 402.9, 372.4],
+        10: [2, 305.1, 263.2, 185.2, 222.7], 11: [3, 791.5, 759.9, 729.5], 12: [3, 672.5, 641.0, 610.5]
+      },
+      comments: [3, 538.9, 466.4],
+      commentPhoto: [3, 448.9],
+      signOff: [3, 369.8]
+    }
+  };
 
-    // Letterhead and title bar, as on the paper form
-    if (logo) doc.addImage(logo, 'PNG', M, y, 50, 50 * 282 / 1200);
-    font('normal', 9); color(MUTED);
-    ['Astrea', 'ABN 17 637 658 621', 'admin@astrea.com.au', 'www.astrea.com.au'].forEach((t, i) => doc.text(t, W - M, y + 3 + i * 4, { align: 'right' }));
-    y += 20;
-    doc.setFillColor(BLUE[0], BLUE[1], BLUE[2]); doc.rect(M, y, CW, 10, 'F');
-    font('bold', 12); doc.setTextColor(255, 255, 255);
-    doc.text(pdfText(`${form.title} - ${p.vehicleId}`), M + 4, y + 6.6);
-    y += 14;
+  // Helvetica here is WinAnsi: swap the usual typographic characters, drop anything else it can't show.
+  const winAnsi = (s) => String(s == null ? '' : s)
+    .replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[–—]/g, '-').replace(/…/g, '...')
+    .replace(/\s+/g, ' ').replace(/[^\x20-\x7E -ÿ]/g, '').trim();
+  function wrapText(font, size, text, width) {
+    const out = [];
+    String(text == null ? '' : text).split(/\r?\n/).forEach((para) => {
+      let line = '';
+      winAnsi(para).split(' ').filter(Boolean).forEach((word) => {
+        let w = word;
+        const t = line ? `${line} ${w}` : w;
+        if (font.widthOfTextAtSize(t, size) <= width) { line = t; return; }
+        if (line) out.push(line);
+        while (font.widthOfTextAtSize(w, size) > width && w.length > 1) {   // a very long word: break it
+          let k = w.length;
+          while (k > 1 && font.widthOfTextAtSize(w.slice(0, k), size) > width) k--;
+          out.push(w.slice(0, k)); w = w.slice(k);
+        }
+        line = w;
+      });
+      if (line) out.push(line);
+    });
+    return out;
+  }
+  function dataBytes(src) {
+    const b64 = String(src).split(',')[1] || '';
+    const bin = atob(b64);
+    const u = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+    return u;
+  }
 
-    const result = p.unfit ? ['Operator unfit for duty', RED] : p.damagedCount > 0 ? [`${p.damagedCount} item${p.damagedCount === 1 ? '' : 's'} damaged - defect${p.damagedCount === 1 ? '' : 's'} raised`, AMBER] : ['All checks OK', GREEN];
-    font('bold', 11); color(result[1]); doc.text(pdfText(result[0]), M, y + 4); y += 8;
+  async function formPdf(p, v) {
+    const tpl = TEMPLATES[p.form] || TEMPLATES[v && v.type === 'Excavator' ? 'excavator' : 'heavy'];
+    const formDef = F.byKey(p.form) || F.forType(v && v.type) || { title: 'Pre Start Checklist' };
+    const [lib, bytes] = await Promise.all([
+      loadPdfLib(),
+      fetch(tpl.pdf).then((r) => { if (!r.ok) throw new Error(`the form didn't load (${r.status})`); return r.arrayBuffer(); })
+    ]);
+    const { rgb, StandardFonts, LineCapStyle } = lib;
+    const pdf = await lib.PDFDocument.load(bytes);
+    const font = await pdf.embedFont(StandardFonts.Helvetica);
+    const bold = await pdf.embedFont(StandardFonts.HelveticaBold);
+    const pages = pdf.getPages();
+    const INKC = rgb(0.08, 0.1, 0.16), REDC = rgb(0.77, 0.14, 0.17), MUTEDC = rgb(0.42, 0.46, 0.53), WHITE = rgb(1, 1, 1);
+    const r = p.readings || {};
+    const vac = p.form !== 'heavy' || (v ? v.type === 'Vac truck' : (p.items || []).some((it) => String(it.n) === '10'));
+    const photos = p.photos || {};
+    const extras = [];   // { title, note, photos } for the pages at the end
+
+    const text = (page, s, x, y, size = 9.5, f = font, color = INKC) => { const t = winAnsi(s); if (t) page.drawText(t, { x, y, size, font: f, color }); };
+    const oneLine = (s, size, width, f = font) => {
+      let t = winAnsi(s);
+      while (t.length > 1 && f.widthOfTextAtSize(t, size) > width) t = t.slice(0, -4).trimEnd() + '...';
+      return t;
+    };
+    // The last line shown of a cut-short note: as much as fits, then a pointer to the full text.
+    const MORE = '... (full note on the last page)';
+    const cutLine = (s, size, width) => {
+      let t = winAnsi(s);
+      while (t.length && font.widthOfTextAtSize(t + MORE, size) > width) t = t.slice(0, -1);
+      return t.trimEnd() + MORE;
+    };
+    const tick = (page, boxX, y, color) => {
+      const cx = boxX + 4.15, cy = y + 3.4;
+      const line = (a, b) => page.drawLine({ start: { x: a[0], y: a[1] }, end: { x: b[0], y: b[1] }, thickness: 1.4, color, lineCap: LineCapStyle.Round });
+      line([cx - 2.7, cy + 0.1], [cx - 0.7, cy - 2.4]);
+      line([cx - 0.7, cy - 2.4], [cx + 3.6, cy + 3.9]);
+    };
+    const images = {};
+    async function embed(src) {
+      if (!src) return null;
+      if (!(src in images)) {
+        try { images[src] = /^data:image\/png/i.test(src) ? await pdf.embedPng(dataBytes(src)) : await pdf.embedJpg(dataBytes(src)); }
+        catch (e) { images[src] = null; }
+      }
+      return images[src];
+    }
+    async function drawFit(page, src, x, y, maxW, maxH) {
+      const img = await embed(src);
+      if (!img) return 0;
+      const s = Math.min(maxW / img.width, maxH / img.height);
+      page.drawImage(img, { x, y, width: img.width * s, height: img.height * s });
+      return img.width * s;
+    }
+    // Note text in a Note row (label baseline n): up to 3 lines; the rest goes to the extra pages.
+    function noteRow(page, n, note, color = INKC) {
+      const lines = wrapText(font, 8.5, note, VAL_W);
+      if (!lines.length) return false;
+      const over = lines.length > 3;
+      const shown = over ? lines.slice(0, 3) : lines;
+      if (over) shown[2] = cutLine(shown[2], 8.5, VAL_W);
+      const first = n + (shown.length - 1) * 5;
+      shown.forEach((l, i) => page.drawText(l, { x: VAL_X, y: first - i * 10, size: 8.5, font, color }));
+      return over;
+    }
+    async function thumbs(page, labelY, list) {
+      let x = VAL_X;
+      for (const src of (list || []).slice(0, 6)) {
+        if (x > COL_RIGHT - 20) break;
+        const w = await drawFit(page, src, x, labelY - 8.2, 60, 23);
+        if (w) x += w + 4;
+      }
+    }
+
+    // Title bar: when it was sent
+    const sent = winAnsi(`Sent ${T.fmtDateTime(p.submittedAt)} on Astrea Drive`);
+    pages[0].drawText(sent, { x: COL_RIGHT - 8 - font.widthOfTextAtSize(sent, 8.5), y: 726.3, size: 8.5, font, color: WHITE });
 
     // Details
-    const kv = (k, val) => {
-      const ls = lines(val || '-', CW - 58);
-      ensure(lh(10) * ls.length + 3);
-      font('normal', 9); color(MUTED); doc.text(pdfText(k), M, y + 3.6);
-      font('normal', 10); color(INK); doc.text(ls, M + 58, y + 3.6);
-      y += Math.max(6, lh(10) * ls.length + 2.4);
-    };
-    heading('Details');
-    kv('Date', T.fmtKey(p.checkDate));
-    kv('Sent', T.fmtDateTime(p.submittedAt));
-    kv('Operator', p.operatorName + (p.operatorEmail && p.operatorEmail !== p.operatorName ? ` (${p.operatorEmail})` : ''));
-    if (p.otherOperators) kv('Additional operator(s)', p.otherOperators);
-    kv('Location', p.location);
-    kv(v && v.type === 'Excavator' ? 'Plant number' : 'Vehicle', [p.vehicleId, v && v.rego && v.rego !== p.vehicleId ? v.rego : ''].filter(Boolean).join(' · '));
-    if (v) kv('Make / model', [v.make, String(v.model || '').split(' — ')[0], v.capacity].filter(Boolean).join(' '));
-    Object.entries(p.readings || {}).forEach(([k, x]) => {
-      const r = form.readings.find((z) => z.key === k), ex = (form.extras || []).find((z) => z.key === k);
-      kv(r ? r.label : ex ? ex.label : k === 'standpipeMeter' ? 'Standpipe meter number' : k, typeof x === 'number' ? `${fmtNum(x)}${r && r.unit ? ' ' + r.unit : ''}` : String(x));
+    tpl.fields.forEach(([y, fn]) => {
+      const val = fn(p, v, r, vac);
+      if (val != null && val !== '') text(pages[0], oneLine(val, 9.5, VAL_W), VAL_X, y, 9.5, font, val === 'N/A' ? MUTEDC : INKC);
     });
 
     // Fit for duty
-    heading('Fit for duty');
     (p.fit || []).forEach((f, i) => {
-      const q = form.fit[i];
-      const ls = lines(f.q, CW - 30);
-      ensure(lh(10) * ls.length + 3);
-      font('normal', 10); color(INK); doc.text(ls, M, y + 3.6);
-      font('bold', 10); color(q && f.answer === q.bad ? RED : INK); doc.text(pdfText(f.answer || '-'), W - M, y + 3.6, { align: 'right' });
-      y += lh(10) * ls.length + 2.6;
+      const at = tpl.fit[i];
+      const q = formDef.fit && formDef.fit[i];
+      if (!at || !BOX[f.answer]) return;
+      tick(pages[at[0]], BOX[f.answer], at[1], q && f.answer === q.bad ? REDC : INKC);
     });
-    if (p.unfit) { ensure(8); font('bold', 9.5); color(RED); doc.text(pdfText(`Answered Yes to one of the first ${F.UNFIT_COUNT} questions: unfit for duty.`), M, y + 3.6); y += 7; }
 
-    // Checks, with notes and photos
-    heading('Checks');
-    const photos = p.photos || {};
-    const photoRow = (list) => {
-      const gap = 4, pw = (CW - 2 * gap) / 3;
-      for (let i = 0; i < list.length; i += 3) {
-        const row = list.slice(i, i + 3).map((src) => {
-          let w = pw, h = pw * 0.75;
-          try { const ip = doc.getImageProperties(src); h = Math.min(pw * ip.height / ip.width, 60); w = h * ip.width / ip.height; } catch (e) { /* default size */ }
-          return { src, w, h };
-        });
-        const rh = Math.max(...row.map((r) => r.h));
-        ensure(rh + 3);
-        row.forEach((r, j) => { try { doc.addImage(r.src, 'JPEG', M + j * (pw + gap), y, r.w, r.h); } catch (e) { /* skip a bad image */ } });
-        y += rh + 3;
+    // Checks
+    const byN = {};
+    (p.items || []).forEach((it) => { byN[String(it.n)] = it; });
+    for (const [n, at] of Object.entries(tpl.items)) {
+      const page = pages[at[0]];
+      const it = byN[n];
+      if (!it) { noteRow(page, at[2], 'N/A: not part of this machine\'s pre start', MUTEDC); continue; }
+      const res = String(it.result || '');
+      const boxX = res === 'Check' ? BOX.Check : res === 'Damaged' ? BOX.Damaged : /^N\/A/i.test(res) ? BOX.NA : null;
+      if (boxX != null) tick(page, boxX, at[1], res === 'Damaged' ? REDC : INKC);
+      else if (res) text(page, oneLine(res, 8.5, 180), 373.5, at[1], 8.5);
+      const over = it.note ? noteRow(page, at[2], it.note) : false;
+      const list = photos[it.n] || [];
+      await thumbs(page, at[3], list);
+      if (at[4] && p.declarationSignature && res === 'Check') {
+        const bottom = at[4] - 19.9;
+        await drawFit(page, p.declarationSignature, VAL_X, bottom + 3.5, 280, 40);
       }
-    };
-    (p.items || []).forEach((it) => {
-      const title = lines(`${it.n}. ${it.label}`, CW - 32);
-      const det = it.detail ? lines(it.detail, CW - 32) : [];
-      // Keep a damaged item's title, note and first row of photos on one page.
-      const noteH = it.note ? lh(9.5) * lines(`Note: ${it.note}`, CW - 32).length + 1 : 0;
-      const photoH = (photos[it.n] || []).length ? 48 : 0;
-      ensure(lh(10) * title.length + lh(8.5) * det.length + 4 + noteH + photoH);
-      font('bold', 10); color(INK); doc.text(title, M, y + 3.6);
-      const resColor = it.result === 'Damaged' ? RED : it.result === 'Check' ? GREEN : MUTED;
-      font('bold', 10); color(resColor); doc.text(pdfText(it.result || '-'), W - M, y + 3.6, { align: 'right' });
-      y += lh(10) * title.length + 0.6;
-      if (det.length) { font('normal', 8.5); color(MUTED); doc.text(det, M, y + 3); y += lh(8.5) * det.length + 0.6; }
-      if (it.note) { const nl = lines(`Note: ${it.note}`, CW - 32); ensure(lh(9.5) * nl.length + 2); font('italic', 9.5); color(INK); doc.text(nl, M, y + 3.4); y += lh(9.5) * nl.length + 1; }
-      y += 1.6;
-      if ((photos[it.n] || []).length) photoRow(photos[it.n]);
-      doc.setDrawColor(RULE[0], RULE[1], RULE[2]); doc.setLineWidth(0.15); doc.line(M, y, W - M, y); y += 2;
-    });
-
-    if (p.comments || (photos.comments || []).length) {
-      heading('Other comments');
-      if (p.comments) { const cl = lines(p.comments, CW); ensure(lh(10) * cl.length + 3); font('normal', 10); color(INK); doc.text(cl, M, y + 3.6); y += lh(10) * cl.length + 3; }
-      if ((photos.comments || []).length) photoRow(photos.comments);
+      if (list.length || over) extras.push({ title: `${it.n}. ${it.label || ''}: ${res || '-'}`, note: it.note, photos: list, red: res === 'Damaged' });
     }
 
-    // Signatures
-    const sigs = [p.declarationSignature ? ['Declaration signature', p.declarationSignature] : null, p.signature ? ['Sign off', p.signature] : null].filter(Boolean);
-    if (sigs.length) {
-      heading('Signatures');
-      ensure(32);
-      sigs.forEach(([label, src], i) => {
-        const x = M + i * (CW / 2);
-        try { const ip = doc.getImageProperties(src); const w = Math.min(70, 24 * ip.width / ip.height); doc.addImage(src, 'PNG', x, y, w, w * ip.height / ip.width); } catch (e) { /* skip */ }
-        font('normal', 8.5); color(MUTED); doc.text(pdfText(label), x, y + 28);
-      });
-      y += 32;
+    // Other comments, their photos, sign off
+    const last = pages[tpl.comments[0]];
+    if (p.comments) {
+      const lines = wrapText(font, 8.5, p.comments, VAL_W);
+      const max = Math.floor((tpl.comments[1] - tpl.comments[2] - 6) / 10);
+      const shown = lines.length > max ? lines.slice(0, max) : lines;
+      if (lines.length > max) shown[max - 1] = cutLine(shown[max - 1], 8.5, VAL_W);
+      shown.forEach((l, i) => last.drawText(l, { x: VAL_X, y: tpl.comments[1] - 12 - i * 10, size: 8.5, font, color: INKC }));
+      if (lines.length > max || (photos.comments || []).length) extras.push({ title: 'Other comments', note: p.comments, photos: photos.comments || [] });
+    } else if ((photos.comments || []).length) {
+      extras.push({ title: 'Other comments', note: '', photos: photos.comments });
+    }
+    await thumbs(last, tpl.commentPhoto[1], photos.comments);
+    if (p.signature) await drawFit(pages[tpl.signOff[0]], p.signature, VAL_X, tpl.signOff[1] - 26.8 + 4, 300, 54);
+
+    // Extra pages: full-size photos and long notes
+    if (extras.length) {
+      const W = 595.32, H = 841.92, M = 40, CW = W - 2 * M;
+      let page = null, y = 0, count = 0;
+      const head = `${formDef.title} - ${p.vehicleId} - ${T.fmtKey(p.checkDate)}`;
+      const newPage = () => {
+        page = pdf.addPage([W, H]); count++;
+        page.drawText(winAnsi(head), { x: M, y: H - M - 4, size: 12, font: bold, color: INKC });
+        page.drawText('Photos and notes', { x: M, y: H - M - 20, size: 9.5, font, color: MUTEDC });
+        page.drawLine({ start: { x: M, y: H - M - 28 }, end: { x: W - M, y: H - M - 28 }, thickness: 0.6, color: rgb(0.12, 0.44, 0.87) });
+        y = H - M - 44;
+      };
+      newPage();
+      for (const ex of extras) {
+        const noteLines = ex.note ? wrapText(font, 9.5, ex.note, CW) : [];
+        // Keep the heading with its note and first row of photos.
+        const needTop = 19 + Math.min(noteLines.length, 20) * 12 + (ex.photos.length ? 210 : 0);
+        if (y - needTop < M + 20 && y < H - M - 44) newPage();
+        page.drawText(oneLine(ex.title, 11, CW, bold), { x: M, y, size: 11, font: bold, color: ex.red ? REDC : INKC });
+        y -= 15;
+        for (const l of noteLines) {
+          if (y < M + 20) newPage();
+          page.drawText(l, { x: M, y, size: 9.5, font, color: INKC }); y -= 12;
+        }
+        y -= 4;
+        // Two photos to a row, as large as fits
+        const pw = (CW - 12) / 2, ph = 200;
+        for (let i = 0; i < ex.photos.length; i += 2) {
+          const row = [];
+          for (const src of ex.photos.slice(i, i + 2)) { const img = await embed(src); if (img) row.push(img); }
+          if (!row.length) continue;
+          const sizes = row.map((img) => { const s = Math.min(pw / img.width, ph / img.height); return [img.width * s, img.height * s]; });
+          const rh = Math.max(...sizes.map((s) => s[1]));
+          if (y - rh < M + 20) newPage();
+          row.forEach((img, j) => page.drawImage(img, { x: M + j * (pw + 12), y: y - sizes[j][1], width: sizes[j][0], height: sizes[j][1] }));
+          y -= rh + 10;
+        }
+        y -= 10;
+      }
+      const total = pdf.getPageCount();
+      for (let i = total - count; i < total; i++) {
+        pdf.getPage(i).drawText(`Astrea Pty Ltd - attachment ${i - (total - count) + 1} of ${count}`, { x: M, y: 21.6, size: 8.5, font, color: MUTEDC });
+      }
     }
 
-    // Footer on every page
-    const pages = doc.getNumberOfPages();
-    for (let i = 1; i <= pages; i++) {
-      doc.setPage(i);
-      doc.setDrawColor(BLUE[0], BLUE[1], BLUE[2]); doc.setLineWidth(0.6); doc.line(M, 297 - 13, W - M, 297 - 13);
-      font('normal', 8.5); color(INK);
-      doc.text(pdfText(`${form.title} · ${p.vehicleId} · ${T.fmtKey(p.checkDate)}`), M, 297 - 8.5);
-      doc.text(`Page ${i} of ${pages}`, W - M, 297 - 8.5, { align: 'right' });
+    pdf.setTitle(`${p.vehicleId} ${formDef.title} ${T.fmtKey(p.checkDate)}`);
+    const out = await pdf.save();
+    saveBlob(new Blob([out], { type: 'application/pdf' }), safeFile(`${p.vehicleId} Pre Start ${p.checkDate} ${T.fmtTime(p.submittedAt).replace(':', '')}.pdf`));
+  }
+
+  /** Fetch one pre start in full and download it as the filled-in paper form. */
+  async function downloadForm(id, btn) {
+    if (btn) btn.disabled = true;
+    try {
+      const p = await fetchFull(id);
+      await formPdf(p, AD.store.get('vehicles', p.vehicleId));
+    } catch (e) {
+      toast(`Couldn't make the PDF: ${e.message || e}`, 'error');
+    } finally {
+      if (btn) btn.disabled = false;
     }
-    doc.setProperties({ title: `${p.vehicleId} pre start ${T.fmtKey(p.checkDate)}` });
-    saveBlob(doc.output('blob'), safeFile(`${p.vehicleId} Pre Start ${p.checkDate}.pdf`));
   }
 
   // ---------------------------------------------------------------- QR stickers
@@ -444,16 +612,19 @@ AD.prestartAdmin = (function () {
               <div class="ps-hub-actions"><button class="btn btn-primary" data-hub-qr>${I.qr} Print all QR codes</button></div></div>
             <p class="rep-lede">Each machine's QR sticker opens its pre start on any phone, with no login. The person can't see anything else in Astrea Drive; what they send comes through here.</p>
             ${isLocal() ? '<div class="note note-warn">You\'re on a local preview: QR codes printed from here point to it. Print them from the live Astrea Drive site.</div>' : ''}
-            <div class="table-wrap"><table class="data"><thead><tr><th>Machine</th><th class="col-opt">Type</th><th>Today</th></tr></thead><tbody>
+            <div class="table-wrap"><table class="data"><thead><tr><th>Machine</th><th class="col-opt">Type</th><th>Today</th><th class="col-action"><span class="sr-only">Form</span></th></tr></thead><tbody>
               ${list.map((v) => {
                 const ps = done(v.id);
                 const last = ps[0];
                 return `<tr><td><a href="#/vehicle/${encodeURIComponent(v.id)}?tab=prestarts" data-hub-link><b>${esc(v.id)}</b></a>${v.hired ? '<span class="t2">Hired</span>' : ''}</td>
                   <td class="col-opt">${esc(v.type)}</td>
-                  <td>${last ? `${resultBadge(last)} <span class="t2">${esc(T.fmtTime(last.submittedAt))} · ${esc(last.operatorName)}${ps.length > 1 ? ` · ${ps.length} today` : ''}</span>` : '<span class="muted">Not done</span>'}</td></tr>`;
-              }).join('') || '<tr><td colspan="3" class="muted">No excavators or heavy vehicles in the fleet.</td></tr>'}
+                  <td>${last ? `<button type="button" class="ps-hub-open" data-hub-open="${esc(last.id)}" title="Open this pre start">${resultBadge(last)} <span class="t2">${esc(T.fmtTime(last.submittedAt))} · ${esc(last.operatorName)}${ps.length > 1 ? ` · ${ps.length} today` : ''}</span></button>` : '<span class="muted">Not done</span>'}</td>
+                  <td class="col-action">${last ? `<button type="button" class="btn btn-sm btn-secondary" data-hub-pdf="${esc(last.id)}" title="Download ${esc(v.id)}'s pre start as the filled-in form">${I.download} PDF</button>` : ''}</td></tr>`;
+              }).join('') || '<tr><td colspan="4" class="muted">No excavators or heavy vehicles in the fleet.</td></tr>'}
             </tbody></table></div>`;
           host.querySelector('[data-hub-qr]').onclick = (e) => qrStickers(list, e.currentTarget);
+          host.querySelectorAll('[data-hub-pdf]').forEach((b) => { b.onclick = () => downloadForm(b.dataset.hubPdf, b); });
+          host.querySelectorAll('[data-hub-open]').forEach((b) => { b.onclick = () => openRecord(b.dataset.hubOpen); });
           host.querySelectorAll('[data-hub-link]').forEach((a) => a.addEventListener('click', () => close()));
         };
         draw();
@@ -461,5 +632,5 @@ AD.prestartAdmin = (function () {
     });
   }
 
-  return { tabHtml, wireTab, openRecord, recordPdf, qrStickers, menu, openHub, prestartUrl };
+  return { tabHtml, wireTab, openRecord, formPdf, downloadForm, qrStickers, menu, openHub, prestartUrl };
 })();

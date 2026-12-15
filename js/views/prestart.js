@@ -413,7 +413,10 @@ AD.views.prestart = (function () {
         readings: Object.assign(
           Object.fromEntries(form.readings.map((r) => [r.key, num(A.readings[r.key])]).filter(([, x]) => x != null)),
           Object.fromEntries(form.extras.map((x) => [x.key, String(A.extras[x.key] || '').trim()]).filter(([, x]) => x)),
-          v.type === 'Vac truck' && v.standpipes ? { standpipeMeter: v.standpipes } : {}
+          v.type === 'Vac truck' && v.standpipes ? { standpipeMeter: v.standpipes } : {},
+          // What the operator was shown, for the paper form's "next service due" rows.
+          Number(v.nextServiceHours) > 0 ? { nextServiceHours: Number(v.nextServiceHours) } : {},
+          v.type !== 'Excavator' && Number(v.nextServiceKm) > 0 ? { nextServiceKm: Number(v.nextServiceKm) } : {}
         ),
         fit: form.fit.map((f, i) => ({ q: f.q, answer: A.fit[i] })),
         items: form.items.map((it) => {
