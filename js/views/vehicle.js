@@ -102,6 +102,7 @@ AD.views.vehicle = (function () {
         </dl>
         <div class="veh-actions">
           ${isVac ? `<a class="btn btn-secondary" href="#/calendar?view=week&truck=${v.id}">${I.calendar} Schedule</a>` : ''}
+          ${v.type === 'Excavator' ? `<button class="btn btn-secondary" data-prestart title="The excavator pre start checklist, with this machine's plant number, make and model and next service hours filled in">${I.checkCircle} Pre start checklist</button>` : ''}
           <button class="btn btn-secondary" data-vehicle-report title="The plant pre-acceptance checklist for this vehicle, with its details filled in, to give a client before a job">${I.file} Vehicle report</button>
           ${v.archived ? '' : `<button class="btn btn-danger" data-archive-vehicle title="Sold, written off or returned: move it out of the fleet but keep its costs and documents">${I.boxOpen} Archive vehicle</button>`}
           <button class="btn btn-primary" data-edit-vehicle>${I.edit} Edit vehicle</button>
@@ -131,6 +132,8 @@ AD.views.vehicle = (function () {
     if (restBtn) restBtn.onclick = () => AD.vehicleArchive.restore(v, () => draw());
     const repBtn = el.querySelector('[data-vehicle-report]');
     if (repBtn) repBtn.onclick = () => openVehicleReport(v);
+    const psBtn = el.querySelector('[data-prestart]');
+    if (psBtn) psBtn.onclick = () => downloadPreStart(v, psBtn);
     const rangeSel = el.querySelector('#rev-range');
     if (rangeSel) rangeSel.onchange = () => { range = rangeSel.value; fresh = true; draw(); };
 
@@ -1320,6 +1323,69 @@ AD.views.vehicle = (function () {
           ${v.notes ? `<section class="section">${sectionHead({ title: 'Notes', level: 3 })}<p style="padding-top:10px">${esc(v.notes)}</p></section>` : ''}
         </aside>
       </div>`;
+  }
+
+  // ---------- Excavator pre start checklist (excavators only) ----------
+  // The form in assets/forms (the Formitize Heavy Vehicle Pre Start layout, made
+  // for excavators), downloaded with this machine's plant number, make and model
+  // and next service hours written in. Date, operator, hour meter and the checks
+  // are left for the operator on the day. The y values are the baselines of those
+  // rows on page 1, in PDF points: if the form is ever re-made, re-measure them.
+  const PRESTART_PDF = 'assets/forms/excavator-pre-start-checklist.pdf';
+  const PDFLIB_SRC = 'https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js';
+  const PRESTART_ROWS = { plant: 501.4, model: 446.5, service: 391.5 };
+  const PRESTART_X = 252, PRESTART_MAX_W = 300, PRESTART_SIZE = 9.5;
+
+  function loadPdfLib() {
+    if (window.PDFLib) return Promise.resolve(window.PDFLib);
+    return new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = PDFLIB_SRC;
+      s.onload = () => (window.PDFLib ? resolve(window.PDFLib) : reject(new Error('the PDF library did not load')));
+      s.onerror = () => reject(new Error('the PDF library could not load'));
+      document.head.appendChild(s);
+    });
+  }
+  const saveAs = (href, name) => {
+    const a = document.createElement('a');
+    a.href = href; a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+  };
+
+  async function downloadPreStart(v, btn) {
+    if (btn.disabled) return;
+    btn.disabled = true;
+    const name = `${v.id} Excavator Pre Start Checklist.pdf`;
+    try {
+      const [lib, bytes] = await Promise.all([
+        loadPdfLib(),
+        fetch(PRESTART_PDF).then((r) => { if (!r.ok) throw new Error(`the form didn't load (${r.status})`); return r.arrayBuffer(); })
+      ]);
+      const pdf = await lib.PDFDocument.load(bytes);
+      const font = await pdf.embedFont(lib.StandardFonts.Helvetica);
+      const page = pdf.getPage(0);
+      const put = (y, value) => {
+        // Helvetica here only covers Latin-1: dashes become hyphens, anything else outside it is dropped.
+        let t = String(value || '').replace(/[–—]/g, '-').replace(/[^\x20-\x7E -ÿ]/g, '').trim();
+        if (!t) return;
+        while (t.length > 1 && font.widthOfTextAtSize(t, PRESTART_SIZE) > PRESTART_MAX_W) t = t.slice(0, -4).trimEnd() + '...';
+        page.drawText(t, { x: PRESTART_X, y, size: PRESTART_SIZE, font, color: lib.rgb(0.1, 0.1, 0.1) });
+      };
+      put(PRESTART_ROWS.plant, v.id);
+      put(PRESTART_ROWS.model, [v.make, String(v.model || '').split(' — ')[0], v.capacity ? `(${v.capacity})` : ''].filter(Boolean).join(' '));
+      if (Number(v.nextServiceHours) > 0) put(PRESTART_ROWS.service, `${Number(v.nextServiceHours).toLocaleString('en-AU')} hrs`);
+      pdf.setTitle(`${v.id} Excavator Pre Start Checklist`);
+      const url = URL.createObjectURL(new Blob([await pdf.save()], { type: 'application/pdf' }));
+      saveAs(url, name);
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      AD.ui.toast(`${name} downloaded`);
+    } catch (e) {
+      // Offline, or the library didn't load: hand over the blank form rather than nothing.
+      saveAs(PRESTART_PDF, 'Excavator Pre Start Checklist.pdf');
+      AD.ui.toast(`Downloaded the blank checklist: ${(e && e.message) || e}, so ${v.id}'s details aren't filled in.`, 'warn');
+    } finally {
+      btn.disabled = false;
+    }
   }
 
   // ---------- Vehicle compliance summary (client PDF) ----------
