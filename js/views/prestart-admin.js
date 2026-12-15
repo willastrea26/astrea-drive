@@ -313,6 +313,22 @@ AD.prestartAdmin = (function () {
   }
   const isLocal = () => /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname) || location.protocol === 'file:';
 
+  /**
+   * The QR code as one crisp black-and-white image. Drawn square by square as
+   * PDF rectangles it showed hairline seams between the squares in PDF viewers
+   * (and can on some printers), enough to stop some scans.
+   */
+  function qrImage(qr) {
+    const n = qr.getModuleCount(), px = 16;
+    const c = document.createElement('canvas');
+    c.width = c.height = n * px;
+    const g = c.getContext('2d');
+    g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+    g.fillStyle = '#000';
+    for (let r = 0; r < n; r++) for (let k = 0; k < n; k++) if (qr.isDark(r, k)) g.fillRect(k * px, r * px, px, px);
+    return c.toDataURL('image/png');
+  }
+
   /** A4 sheet(s) of stickers, 4 to a page: logo, QR code, plant number. */
   async function qrStickers(vehicles, btn) {
     if (!vehicles.length) return;
@@ -326,22 +342,23 @@ AD.prestartAdmin = (function () {
         if (i && i % 4 === 0) doc.addPage();
         const k = i % 4, x = x0 + (k % 2) * (SW + GAP), y = y0 + Math.floor(k / 2) * (SH + GAP);
         doc.setDrawColor(NAVY[0], NAVY[1], NAVY[2]); doc.setLineWidth(0.5); doc.roundedRect(x, y, SW, SH, 4, 4, 'S');
-        if (logo) doc.addImage(logo, 'PNG', x + (SW - 40) / 2, y + 7, 40, 40 * 282 / 1200);
+        if (logo) doc.addImage(logo, 'PNG', x + (SW - 40) / 2, y + 6, 40, 40 * 282 / 1200);
         doc.setFont('helvetica', 'bold'); doc.setFontSize(12); doc.setTextColor(BLUE[0], BLUE[1], BLUE[2]);
-        doc.text('PRE START', x + SW / 2, y + 25, { align: 'center' });
+        doc.text('PRE START', x + SW / 2, y + 21.5, { align: 'center' });
         const qr = qrcode(0, 'M');
         qr.addData(prestartUrl(v.id));
         qr.make();
-        const n = qr.getModuleCount(), size = 62, cell = size / n, qx = x + (SW - size) / 2, qy = y + 30;
-        doc.setFillColor(0, 0, 0);
-        for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (qr.isDark(r, c)) doc.rect(qx + c * cell, qy + r * cell, cell + 0.03, cell + 0.03, 'F');
+        // 56 mm leaves the code a clear margin of at least 4 of its squares on
+        // every side (scanners need it); the text sits outside that.
+        const size = 56, qx = x + (SW - size) / 2, qy = y + 29;
+        doc.addImage(qrImage(qr), 'PNG', qx, qy, size, size);
         doc.setFont('helvetica', 'bold'); doc.setFontSize(26); doc.setTextColor(NAVY[0], NAVY[1], NAVY[2]);
-        doc.text(pdfText(v.id), x + SW / 2, y + 105, { align: 'center' });
+        doc.text(pdfText(v.id), x + SW / 2, y + 103, { align: 'center' });
         doc.setFont('helvetica', 'normal'); doc.setFontSize(9.5); doc.setTextColor(MUTED[0], MUTED[1], MUTED[2]);
         const sub = [v.rego && v.rego !== v.id ? v.rego : '', v.make, String(v.model || '').split(' — ')[0]].filter(Boolean).join(' · ');
-        doc.text(doc.splitTextToSize(pdfText(sub), SW - 12).slice(0, 1), x + SW / 2, y + 112, { align: 'center' });
+        doc.text(doc.splitTextToSize(pdfText(sub), SW - 12).slice(0, 1), x + SW / 2, y + 110, { align: 'center' });
         doc.setFontSize(8.5); doc.setTextColor(INK[0], INK[1], INK[2]);
-        doc.text('Scan with your phone camera to do the pre start', x + SW / 2, y + 121, { align: 'center' });
+        doc.text('Scan with your phone camera to do the pre start', x + SW / 2, y + 120, { align: 'center' });
       });
       doc.setProperties({ title: 'Pre start QR codes' });
       saveBlob(doc.output('blob'), vehicles.length === 1 ? safeFile(`${vehicles[0].id} Pre Start QR.pdf`) : 'Pre Start QR Codes.pdf');
