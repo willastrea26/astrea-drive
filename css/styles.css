@@ -3643,6 +3643,11 @@ body.public-mode { background: var(--paper-2); }
 .ps-hub-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
 .ps-hub-top .t2 { display: block; font-size: 13.5px; color: var(--muted); }
 .ps-hub-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.ps-hub-date { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.ps-hub-date input[type=date] { width: 160px; }
+.ps-hub-date .seg button:disabled { opacity: .4; cursor: default; background: transparent; }
+.ps-hub-day { margin: 0 0 10px; font-size: 16px; }
+.ps-hub-day .t2 { display: block; font-size: 13.5px; color: var(--muted); }
 .ps-hub-open { display: inline-flex; flex-direction: column; align-items: flex-start; gap: 3px; border: 0; background: none; padding: 2px 0; font: inherit; color: inherit; text-align: left; cursor: pointer; }
 .ps-hub-open:hover .t2, .ps-hub-open:focus-visible .t2 { text-decoration: underline; text-underline-offset: 2px; }
 .ps-toggle { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }

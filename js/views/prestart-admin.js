@@ -26,6 +26,9 @@ AD.prestartAdmin = (function () {
   const setUp = () => AD.store.available('prestarts');
   const forVehicle = (id) => (AD.store.all('prestarts') || []).filter((p) => p.vehicleId === id)
     .sort((a, b) => String(b.submittedAt).localeCompare(String(a.submittedAt)));
+  // A vehicle by id, archived ones included (an old pre start's machine may have gone since).
+  const vehicleAny = (id) => AD.store.get('vehicles', id)
+    || (AD.store.withArchived ? AD.store.withArchived('vehicles').find((x) => x.id === id) : null) || null;
   const machines = () => AD.store.all('vehicles').filter((v) => F.has(v.type))
     .sort((a, b) => F.TYPES.indexOf(a.type) - F.TYPES.indexOf(b.type) || String(a.id).localeCompare(String(b.id), undefined, { numeric: true }));
 
@@ -117,9 +120,10 @@ AD.prestartAdmin = (function () {
   }
 
   // ---------------------------------------------------------------- one pre start
-  function openRecord(id) {
-    const brief = (AD.store.all('prestarts') || []).find((p) => p.id === id);
-    const v = brief && AD.store.get('vehicles', brief.vehicleId);
+  // `known`: the pre start's summary when it isn't in the store (older than 120 days).
+  function openRecord(id, known) {
+    const brief = known || (AD.store.all('prestarts') || []).find((p) => p.id === id);
+    let v = brief && vehicleAny(brief.vehicleId);
     AD.ui.modal({
       title: brief ? `Pre start · ${brief.vehicleId} · ${T.fmtKey(brief.checkDate)}` : 'Pre start',
       wide: true,
@@ -128,6 +132,7 @@ AD.prestartAdmin = (function () {
         const body = m.querySelector('.modal-body');
         let p;
         try { p = await fetchFull(id); } catch (e) { body.innerHTML = `<div class="note note-danger">Couldn't load this pre start: ${esc(e.message || e)}</div>`; return; }
+        if (!v) v = vehicleAny(p.vehicleId);
         const form = F.byKey(p.form) || F.forType(v && v.type);
         const photos = p.photos || {};
         const thumbs = (list) => (list && list.length) ? `<div class="ps-rec-photos">${list.map((src, i) => `<img src="${esc(src)}" alt="Photo ${i + 1}" data-ps-zoom>`).join('')}</div>` : '';
@@ -284,13 +289,16 @@ AD.prestartAdmin = (function () {
     return u;
   }
 
-  async function formPdf(p, v) {
+  const templateBytes = {};
+  const loadTemplate = (path) => (templateBytes[path] = templateBytes[path]
+    || fetch(path).then((r) => { if (!r.ok) throw new Error(`the form didn't load (${r.status})`); return r.arrayBuffer(); })
+      .catch((e) => { delete templateBytes[path]; throw e; }));
+
+  /** One pre start written onto its paper form: the pdf-lib document, not yet saved. */
+  async function buildForm(p, v) {
     const tpl = TEMPLATES[p.form] || TEMPLATES[v && v.type === 'Excavator' ? 'excavator' : 'heavy'];
     const formDef = F.byKey(p.form) || F.forType(v && v.type) || { title: 'Pre Start Checklist' };
-    const [lib, bytes] = await Promise.all([
-      loadPdfLib(),
-      fetch(tpl.pdf).then((r) => { if (!r.ok) throw new Error(`the form didn't load (${r.status})`); return r.arrayBuffer(); })
-    ]);
+    const [lib, bytes] = await Promise.all([loadPdfLib(), loadTemplate(tpl.pdf)]);
     const { rgb, StandardFonts, LineCapStyle } = lib;
     const pdf = await lib.PDFDocument.load(bytes);
     const font = await pdf.embedFont(StandardFonts.Helvetica);
@@ -457,8 +465,12 @@ AD.prestartAdmin = (function () {
     }
 
     pdf.setTitle(`${p.vehicleId} ${formDef.title} ${T.fmtKey(p.checkDate)}`);
-    const out = await pdf.save();
-    saveBlob(new Blob([out], { type: 'application/pdf' }), safeFile(`${p.vehicleId} Pre Start ${p.checkDate} ${T.fmtTime(p.submittedAt).replace(':', '')}.pdf`));
+    return pdf;
+  }
+
+  async function formPdf(p, v) {
+    const pdf = await buildForm(p, v);
+    saveBlob(new Blob([await pdf.save()], { type: 'application/pdf' }), safeFile(`${p.vehicleId} Pre Start ${p.checkDate} ${T.fmtTime(p.submittedAt).replace(':', '')}.pdf`));
   }
 
   /** Fetch one pre start in full and download it as the filled-in paper form. */
@@ -466,11 +478,38 @@ AD.prestartAdmin = (function () {
     if (btn) btn.disabled = true;
     try {
       const p = await fetchFull(id);
-      await formPdf(p, AD.store.get('vehicles', p.vehicleId));
+      await formPdf(p, vehicleAny(p.vehicleId));
     } catch (e) {
       toast(`Couldn't make the PDF: ${e.message || e}`, 'error');
     } finally {
       if (btn) btn.disabled = false;
+    }
+  }
+
+  /**
+   * Several pre starts as one PDF, one filled-in form after another (in the
+   * order given). Fetched one at a time: each carries its photos.
+   */
+  async function downloadForms(ids, fileName, btn) {
+    if (!ids.length) return;
+    if (ids.length === 1) { await downloadForm(ids[0], btn); return; }
+    const label = btn ? btn.innerHTML : '';
+    if (btn) btn.disabled = true;
+    try {
+      const lib = await loadPdfLib();
+      const out = await lib.PDFDocument.create();
+      for (let i = 0; i < ids.length; i++) {
+        if (btn) btn.textContent = `Making ${i + 1} of ${ids.length}…`;
+        const p = await fetchFull(ids[i]);
+        const one = await buildForm(p, vehicleAny(p.vehicleId));
+        (await out.copyPages(one, one.getPageIndices())).forEach((pg) => out.addPage(pg));
+      }
+      out.setTitle(fileName.replace(/\.pdf$/, ''));
+      saveBlob(new Blob([await out.save()], { type: 'application/pdf' }), safeFile(fileName));
+    } catch (e) {
+      toast(`Couldn't make the PDF: ${e.message || e}`, 'error');
+    } finally {
+      if (btn) { btn.disabled = false; btn.innerHTML = label; }
     }
   }
 
@@ -594,6 +633,17 @@ AD.prestartAdmin = (function () {
   }
 
   // ---------------------------------------------------------------- Fleet register › Pre starts
+  // One day at a time (today to start with): which machines were done, each
+  // one's form as a PDF, or the whole day's forms as one PDF.
+  const BRIEF_COLS = 'id,vehicleId,form,checkDate,submittedAt,operatorName,otherOperators,location,readings,unfit,damagedCount';
+  /** Pre starts on one date: from the store when it holds that date (the last 120 days), else from the database. */
+  async function onDate(date) {
+    if (date >= T.addDays(T.todayKey(), -110)) return (AD.store.all('prestarts') || []).filter((p) => p.checkDate === date);
+    const { data, error } = await AD.sb.from('prestarts').select(BRIEF_COLS).eq('checkDate', date);
+    if (error) throw error;
+    return data || [];
+  }
+
   function openHub() {
     AD.ui.modal({
       title: 'Pre starts',
@@ -601,36 +651,79 @@ AD.prestartAdmin = (function () {
       body: '<div data-hub></div>',
       onMount(m, close) {
         const host = m.querySelector('[data-hub]');
-        const draw = () => {
+        let date = T.todayKey();
+        let drawn = 0;                      // ignores a slow load for a date that's no longer picked
+        const draw = async () => {
           if (!setUp()) { host.innerHTML = notSetUpNote; return; }
+          const my = ++drawn;
           const today = T.todayKey();
-          const list = machines();
-          const done = (id) => forVehicle(id).filter((p) => p.checkDate === today);
-          const doneCount = list.filter((v) => done(v.id).length).length;
-          host.innerHTML = `
-            <div class="ps-hub-top"><div><b>Today, ${esc(T.fmtKeyLong(today))}</b><span class="t2">${doneCount} of ${list.length} machines done</span></div>
-              <div class="ps-hub-actions"><button class="btn btn-primary" data-hub-qr>${I.qr} Print all QR codes</button></div></div>
+          const isToday = date === today;
+          const top = (count, total, n) => `
+            <div class="ps-hub-top">
+              <div class="ps-hub-date">
+                <div class="seg" role="group" aria-label="Day">
+                  <button type="button" data-hub-day="-1" aria-label="Previous day" title="Previous day">${I.chevL}</button>
+                  <button type="button" data-hub-day="0" class="${isToday ? 'on' : ''}" aria-pressed="${isToday}">Today</button>
+                  <button type="button" data-hub-day="1" aria-label="Next day" title="Next day" ${isToday ? 'disabled' : ''}>${I.chevR}</button>
+                </div>
+                <input type="date" data-hub-date value="${esc(date)}" max="${esc(today)}" aria-label="Show pre starts on this date">
+              </div>
+              <div class="ps-hub-actions">
+                <button type="button" class="btn btn-secondary" data-hub-all ${n ? '' : 'disabled'} title="Every pre start on this day, one form after another">${I.download} Download all${n ? ` (${n})` : ''}</button>
+                <button type="button" class="btn btn-primary" data-hub-qr>${I.qr} Print all QR codes</button>
+              </div>
+            </div>
+            <p class="ps-hub-day"><b>${isToday ? 'Today, ' : ''}${esc(T.fmtKeyLong(date))}</b><span class="t2">${count == null ? 'Loading…' : `${count} of ${total} machine${total === 1 ? '' : 's'} done`}</span></p>`;
+          const wireTop = (list, all) => {
+            host.querySelectorAll('[data-hub-day]').forEach((b) => { b.onclick = () => { const d = Number(b.dataset.hubDay); date = d === 0 ? today : T.addDays(date, d); if (date > today) date = today; draw(); }; });
+            const inp = host.querySelector('[data-hub-date]');
+            inp.onchange = () => { if (/^\d{4}-\d{2}-\d{2}$/.test(inp.value) && inp.value <= today) { date = inp.value; draw(); } };
+            host.querySelector('[data-hub-qr]').onclick = (e) => qrStickers(machines(), e.currentTarget);
+            const allBtn = host.querySelector('[data-hub-all]');
+            if (allBtn && all) allBtn.onclick = () => downloadForms(all.map((p) => p.id), `Pre Starts ${date}.pdf`, allBtn);
+          };
+
+          // The machines in the fleet now, plus any that did a pre start that day and have gone since.
+          const fleet = machines();
+          if (!isToday) { host.innerHTML = top(null, fleet.length, 0); wireTop(fleet, null); }
+          let day;
+          try { day = await onDate(date); } catch (e) {
+            if (my !== drawn) return;
+            host.innerHTML = `${top(null, fleet.length, 0)}<div class="note note-danger">Couldn't load the pre starts for ${esc(T.fmtKey(date))}: ${esc(e.message || e)}</div>`;
+            wireTop(fleet, null);
+            return;
+          }
+          if (my !== drawn) return;
+          const list = fleet.slice();
+          day.forEach((p) => { if (!list.some((v) => v.id === p.vehicleId)) list.push(vehicleAny(p.vehicleId) || { id: p.vehicleId, type: '' }); });
+          const order = (id) => list.findIndex((v) => v.id === id);
+          const all = day.slice().sort((a, b) => order(a.vehicleId) - order(b.vehicleId) || String(a.submittedAt).localeCompare(String(b.submittedAt)));
+          const forMachine = (id) => all.filter((p) => p.vehicleId === id);
+          const doneCount = list.filter((v) => forMachine(v.id).length).length;
+          host.innerHTML = `${top(doneCount, list.length, all.length)}
             <p class="rep-lede">Each machine's QR sticker opens its pre start on any phone, with no login. The person can't see anything else in Astrea Drive; what they send comes through here.</p>
             ${isLocal() ? '<div class="note note-warn">You\'re on a local preview: QR codes printed from here point to it. Print them from the live Astrea Drive site.</div>' : ''}
-            <div class="table-wrap"><table class="data"><thead><tr><th>Machine</th><th class="col-opt">Type</th><th>Today</th><th class="col-action"><span class="sr-only">Form</span></th></tr></thead><tbody>
+            <div class="table-wrap"><table class="data"><thead><tr><th>Machine</th><th class="col-opt">Type</th><th>${isToday ? 'Today' : esc(T.fmtKey(date))}</th><th class="col-action"><span class="sr-only">Form</span></th></tr></thead><tbody>
               ${list.map((v) => {
-                const ps = done(v.id);
-                const last = ps[0];
-                return `<tr><td><a href="#/vehicle/${encodeURIComponent(v.id)}?tab=prestarts" data-hub-link><b>${esc(v.id)}</b></a>${v.hired ? '<span class="t2">Hired</span>' : ''}</td>
+                const ps = forMachine(v.id);
+                const last = ps[ps.length - 1];
+                const gone = !fleet.includes(v);
+                return `<tr><td><a href="#/vehicle/${encodeURIComponent(v.id)}?tab=prestarts" data-hub-link><b>${esc(v.id)}</b></a>${v.hired ? '<span class="t2">Hired</span>' : ''}${gone ? '<span class="t2">No longer in the fleet</span>' : ''}</td>
                   <td class="col-opt">${esc(v.type)}</td>
-                  <td>${last ? `<button type="button" class="ps-hub-open" data-hub-open="${esc(last.id)}" title="Open this pre start">${resultBadge(last)} <span class="t2">${esc(T.fmtTime(last.submittedAt))} · ${esc(last.operatorName)}${ps.length > 1 ? ` · ${ps.length} today` : ''}</span></button>` : '<span class="muted">Not done</span>'}</td>
-                  <td class="col-action">${last ? `<button type="button" class="btn btn-sm btn-secondary" data-hub-pdf="${esc(last.id)}" title="Download ${esc(v.id)}'s pre start as the filled-in form">${I.download} PDF</button>` : ''}</td></tr>`;
+                  <td>${last ? `<button type="button" class="ps-hub-open" data-hub-open="${esc(last.id)}" title="Open this pre start">${resultBadge(last)} <span class="t2">${esc(T.fmtTime(last.submittedAt))} · ${esc(last.operatorName)}${ps.length > 1 ? ` · ${ps.length} that day` : ''}</span></button>` : `<span class="muted">${isToday ? 'Not done' : 'No pre start'}</span>`}</td>
+                  <td class="col-action">${last ? `<button type="button" class="btn btn-sm btn-secondary" data-hub-pdf="${esc(v.id)}" title="Download ${esc(v.id)}'s pre start${ps.length > 1 ? 's' : ''} as the filled-in form">${I.download} PDF</button>` : ''}</td></tr>`;
               }).join('') || '<tr><td colspan="4" class="muted">No excavators or heavy vehicles in the fleet.</td></tr>'}
             </tbody></table></div>`;
-          host.querySelector('[data-hub-qr]').onclick = (e) => qrStickers(list, e.currentTarget);
-          host.querySelectorAll('[data-hub-pdf]').forEach((b) => { b.onclick = () => downloadForm(b.dataset.hubPdf, b); });
-          host.querySelectorAll('[data-hub-open]').forEach((b) => { b.onclick = () => openRecord(b.dataset.hubOpen); });
+          wireTop(list, all);
+          host.querySelectorAll('[data-hub-pdf]').forEach((b) => {
+            b.onclick = () => downloadForms(forMachine(b.dataset.hubPdf).map((p) => p.id), `${b.dataset.hubPdf} Pre Starts ${date}.pdf`, b);
+          });
+          host.querySelectorAll('[data-hub-open]').forEach((b) => { b.onclick = () => openRecord(b.dataset.hubOpen, all.find((p) => p.id === b.dataset.hubOpen)); });
           host.querySelectorAll('[data-hub-link]').forEach((a) => a.addEventListener('click', () => close()));
         };
         draw();
       }
     });
   }
-
-  return { tabHtml, wireTab, openRecord, formPdf, downloadForm, qrStickers, menu, openHub, prestartUrl };
+  return { tabHtml, wireTab, openRecord, formPdf, downloadForm, downloadForms, qrStickers, menu, openHub, prestartUrl };
 })();
