@@ -63,10 +63,13 @@ AD.views = AD.views || {};
 
   function render() {
     if (AD.role === 'none') return;   // signed in but not set up: the message stays
-    // Operators only ever get the pre start page (the database stops them
-    // reading anything else anyway; this keeps them off empty pages).
-    if (AD.role === 'operator' && parseHash().name !== 'prestart') {
-      history.replaceState(null, '', '#/prestart');
+    if (AD.role !== 'admin') {
+      // Not signed in: the only page open to everyone is a machine's pre
+      // start, opened from the QR code in its cab (the code in the link is
+      // what lets them in; the database checks it). Anything else: sign in.
+      if (parseHash().name !== 'prestart') { showGate(); return; }
+      if (AD.role !== 'public') { clearInterval(pollTimer); AD.currentUserEmail = ''; setRole('public'); }
+      showApp();
     }
     const { name, arg, params } = parseHash();
     // Registers that now live as tabs inside Compliance registers: send old links there.
@@ -206,9 +209,9 @@ AD.views = AD.views || {};
   let pollTimer = null;
 
   /**
-   * What this sign-in may do: { role: 'admin' | 'operator' | null, name }.
-   * Null when the my_access() function isn't there yet (create-prestarts.sql
-   * not run): everyone signed in is then treated as before, as office staff.
+   * Whether this sign-in is office staff: { role: 'admin' }, or { role: null }
+   * for someone signed in who isn't on the approved list. Null when my_access()
+   * isn't there yet (create-prestarts.sql not run): treated as before, as staff.
    */
   async function getAccess() {
     try {
@@ -217,25 +220,30 @@ AD.views = AD.views || {};
     } catch (e) { return null; }
   }
 
+  // 'admin' = signed-in office staff; 'public' = not signed in, on a machine's
+  // pre start from its QR code; 'none' = signed in but not approved.
   function setRole(role) {
     AD.role = role;
-    document.body.classList.toggle('operator-mode', role === 'operator' || role === 'none');
+    document.body.classList.toggle('public-mode', role === 'public' || role === 'none');
   }
+
+  /** Not signed in, opened from a machine's QR code: just its pre start. */
+  function enterPublic() {
+    clearInterval(pollTimer);
+    AD.currentUserEmail = '';
+    setRole('public');
+    showApp();
+    init();
+  }
+
+  /** The pre start page's "Office staff: sign in" link. */
+  AD.showSignIn = () => showGate();
 
   async function enterApp(session) {
     showApp();
     AD.currentUserEmail = session.user.email || '';
     $('#user-tag').textContent = session.user.email;
     const access = await getAccess();
-    if (access && access.role === 'operator') {
-      // Pre starts only: no fleet data is loaded (the database wouldn't
-      // return any), no polling, no navigation.
-      clearInterval(pollTimer);
-      setRole('operator');
-      AD.operator = { name: access.name || '', email: AD.currentUserEmail };
-      init();
-      return;
-    }
     if (access && access.role !== 'admin') {
       setRole('none');
       $('#view').innerHTML = `<div class="ps"><div class="ps-note ps-note-bad"><b>${AD.ui.esc(AD.currentUserEmail)} isn't set up for Astrea Drive.</b> Ask the office to add you, then sign in again.</div>
@@ -299,11 +307,19 @@ AD.views = AD.views || {};
     catch (e) { session = null; }
 
     if (session) await enterApp(session);
+    else if (parseHash().name === 'prestart') enterPublic();
     else showGate();
+    // On the sign-in page before anything has loaded, a QR code opened in
+    // the same tab only changes the link: open its pre start.
+    window.addEventListener('hashchange', () => {
+      if (!initialised && !AD.role && parseHash().name === 'prestart') enterPublic();
+    });
 
     AD.auth.onChange((s) => {
       if (s && $('#auth-gate').hidden === false) enterApp(s);
-      else if (!s) { clearInterval(pollTimer); showGate(); }
+      // (Supabase reports "no session" straight away for a visitor who isn't
+      // signed in: leave the pre start page they opened alone.)
+      else if (!s && AD.role !== 'public') { clearInterval(pollTimer); setRole(null); showGate(); }
     });
   }
 

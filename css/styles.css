@@ -3500,11 +3500,12 @@ h1, h2, h3 { letter-spacing: -0.02em; }
 .cs-legend-over::after { content: ''; position: absolute; top: -1px; bottom: -1px; right: 5px; width: 2px; background: var(--paper); transform: skewX(-24deg); }
 
 /* ============ Pre starts on the phone (#/prestart) ============ */
-/* Operators see only this page: no sidebar, top bar or device toggle. */
-body.operator-mode .sidebar, body.operator-mode .topbar, body.operator-mode .scrim,
-body.operator-mode .device-toggle { display: none !important; }
-body.operator-mode .view { padding: 0 0 48px; }
-body.operator-mode { background: var(--paper-2); }
+/* Not signed in (opened from a machine's QR code): only this page, with no
+   sidebar, top bar or device toggle. */
+body.public-mode .sidebar, body.public-mode .topbar, body.public-mode .scrim,
+body.public-mode .device-toggle { display: none !important; }
+body.public-mode .view { padding: 0 0 48px; }
+body.public-mode { background: var(--paper-2); }
 
 .ps { max-width: 620px; margin: 0 auto; padding: 0 16px; font-size: 16px; }
 .ps-head { padding: 18px 0 14px; }
@@ -3517,9 +3518,9 @@ body.operator-mode { background: var(--paper-2); }
 .ps-facts dd { margin: 0; font-weight: 600; }
 .ps-who { display: flex; align-items: center; gap: 6px; margin: 10px 0 0; font-size: 14px; color: var(--ink-2); }
 .ps-who .ico { width: 15px; height: 15px; color: var(--muted); }
-.ps-signout { display: inline-flex; align-items: center; gap: 5px; border: 0; background: none; padding: 6px 0; font: inherit; font-size: 13px; letter-spacing: 0; text-transform: none; font-weight: 600; color: var(--muted); cursor: pointer; }
-.ps-signout .ico { width: 15px; height: 15px; }
-.ps-done > .ps-signout { margin: 14px auto 0; }
+/* Small links: office staff sign-in at the foot, "Start again" on a draft. */
+.ps-staff { display: block; margin: 22px auto 0; border: 0; background: none; padding: 8px 4px; font: inherit; font-size: 13px; font-weight: 600; color: var(--muted); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.ps-restart { display: inline; border: 0; background: none; padding: 0; margin-left: 4px; font: inherit; font-weight: 700; color: var(--blue); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
 .ps-loading { color: var(--muted); padding: 20px 0; }
 
 .ps-note { border-left: 3px solid var(--blue); background: var(--blue-tint); border-radius: 0 var(--r) var(--r) 0; padding: 10px 12px; font-size: 15px; color: var(--ink-2); margin: 0 0 12px; }

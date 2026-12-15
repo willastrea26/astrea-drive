@@ -307,9 +307,22 @@ AD.prestartAdmin = (function () {
   }
 
   // ---------------------------------------------------------------- QR stickers
-  function prestartUrl(id) {
+  // The link in a machine's sticker. The code (k) is what lets someone who
+  // isn't signed in do that machine's pre start; the database checks it.
+  function prestartUrl(id, key) {
     const base = location.href.split('#')[0].split('?')[0];
-    return `${base}#/prestart/${encodeURIComponent(id)}`;
+    return `${base}#/prestart/${encodeURIComponent(id)}${key ? `?k=${encodeURIComponent(key)}` : ''}`;
+  }
+
+  /** Each machine's sticker code, made the first time it's asked for. */
+  async function stickerKeys(ids) {
+    const { data, error } = await AD.sb.rpc('prestart_qr_keys', { p_ids: ids });
+    if (error) {
+      throw new Error(/PGRST202|42883|schema cache|could not find the function/i.test(`${error.code} ${error.message}`)
+        ? "pre starts aren't switched on yet: run supabase/create-prestarts.sql in Supabase first"
+        : error.message);
+    }
+    return data || {};
   }
   const isLocal = () => /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname) || location.protocol === 'file:';
 
@@ -334,7 +347,9 @@ AD.prestartAdmin = (function () {
     if (!vehicles.length) return;
     if (btn) btn.disabled = true;
     try {
-      const [JsPDF, qrcode, logo] = await Promise.all([loadJsPDF(), loadQr(), loadLogo().catch(() => null)]);
+      const [keys, JsPDF, qrcode, logo] = await Promise.all([stickerKeys(vehicles.map((v) => v.id)), loadJsPDF(), loadQr(), loadLogo().catch(() => null)]);
+      const missing = vehicles.filter((v) => !keys[v.id]);
+      if (missing.length) throw new Error(`no code for ${missing.map((v) => v.id).join(', ')}`);
       const doc = new JsPDF({ unit: 'mm', format: 'a4', compress: true });
       const SW = 90, SH = 130, GAP = 8;
       const x0 = (210 - 2 * SW - GAP) / 2, y0 = (297 - 2 * SH - GAP) / 2;
@@ -346,7 +361,7 @@ AD.prestartAdmin = (function () {
         doc.setFont('helvetica', 'bold'); doc.setFontSize(12); doc.setTextColor(BLUE[0], BLUE[1], BLUE[2]);
         doc.text('PRE START', x + SW / 2, y + 21.5, { align: 'center' });
         const qr = qrcode(0, 'M');
-        qr.addData(prestartUrl(v.id));
+        qr.addData(prestartUrl(v.id, keys[v.id]));
         qr.make();
         // 56 mm leaves the code a clear margin of at least 4 of its squares on
         // every side (scanners need it); the text sits outside that.
@@ -375,16 +390,36 @@ AD.prestartAdmin = (function () {
     const form = F.forType(v.type);
     AD.ui.modal({
       title: `Pre start · ${v.id}`,
-      body: `<p class="rep-lede">Operators scan the QR sticker in the cab with their phone and do the ${esc(form.label.toLowerCase())} there. Anything marked Damaged becomes a defect on ${esc(v.id)}.</p>
+      body: `<p class="rep-lede">Whoever's operating ${esc(v.id)} scans the QR sticker in the cab with their phone and does the ${esc(form.label.toLowerCase())} there: no login, and they can't see anything else. It comes through here, and anything marked Damaged becomes a defect on ${esc(v.id)}.</p>
         <div class="ps-menu">
           <a class="ps-menu-item" href="#/prestart/${encodeURIComponent(v.id)}">${I.checkCircle}<span><b>Do a pre start now</b><small>Fill it in on this device</small></span></a>
           <button type="button" class="ps-menu-item" data-ps-qr>${I.qr}<span><b>Print the QR sticker</b><small>A4 PDF to print and stick in the cab</small></span></button>
           <button type="button" class="ps-menu-item" data-ps-blank>${I.file}<span><b>Paper form</b><small>The ${esc(form.title.toLowerCase())} as a PDF, with ${esc(v.id)}'s details filled in</small></span></button>
           <a class="ps-menu-item" href="#/vehicle/${encodeURIComponent(v.id)}?tab=prestarts">${I.list || I.file}<span><b>Past pre starts</b><small>${setUp() ? `${forVehicle(v.id).length} in the last 120 days` : 'Not switched on yet'}</small></span></a>
+          <button type="button" class="ps-menu-item" data-ps-rekey>${I.alert}<span><b>Replace the QR code</b><small>If the sticker is lost, damaged or has been shared: the old one stops working</small></span></button>
         </div>`,
       onMount(m, close) {
         m.querySelector('[data-ps-qr]').onclick = (e) => qrStickers([v], e.currentTarget);
         m.querySelector('[data-ps-blank]').onclick = (e) => downloadBlank(e.currentTarget);
+        m.querySelector('[data-ps-rekey]').onclick = async (e) => {
+          const b = e.currentTarget;
+          const ok = await AD.ui.confirm({
+            title: `Replace ${v.id}'s QR code?`,
+            message: `${esc(v.id)}'s current sticker will stop working straight away. A new sticker downloads to print and put in the cab.`,
+            confirmText: 'Replace it', danger: true
+          });
+          if (!ok) return;
+          b.disabled = true;
+          try {
+            const { error } = await AD.sb.rpc('prestart_new_key', { p_id: v.id });
+            if (error) throw error;
+          } catch (err) {
+            toast(`Couldn't replace the code: ${err.message || err}`, 'error');
+            b.disabled = false;
+            return;
+          }
+          await qrStickers([v], b);
+        };
         m.querySelectorAll('a.ps-menu-item').forEach((a) => a.addEventListener('click', () => close()));
       }
     });
@@ -404,11 +439,10 @@ AD.prestartAdmin = (function () {
           const list = machines();
           const done = (id) => forVehicle(id).filter((p) => p.checkDate === today);
           const doneCount = list.filter((v) => done(v.id).length).length;
-          const ops = AD.store.all('operators') || [];
           host.innerHTML = `
             <div class="ps-hub-top"><div><b>Today, ${esc(T.fmtKeyLong(today))}</b><span class="t2">${doneCount} of ${list.length} machines done</span></div>
-              <div class="ps-hub-actions"><button class="btn btn-secondary" data-hub-ops>${I.users} Operators (${ops.filter((o) => o.active).length})</button>
-              <button class="btn btn-primary" data-hub-qr>${I.qr} Print all QR codes</button></div></div>
+              <div class="ps-hub-actions"><button class="btn btn-primary" data-hub-qr>${I.qr} Print all QR codes</button></div></div>
+            <p class="rep-lede">Each machine's QR sticker opens its pre start on any phone, with no login. The person can't see anything else in Astrea Drive; what they send comes through here.</p>
             ${isLocal() ? '<div class="note note-warn">You\'re on a local preview: QR codes printed from here point to it. Print them from the live Astrea Drive site.</div>' : ''}
             <div class="table-wrap"><table class="data"><thead><tr><th>Machine</th><th class="col-opt">Type</th><th>Today</th></tr></thead><tbody>
               ${list.map((v) => {
@@ -420,7 +454,6 @@ AD.prestartAdmin = (function () {
               }).join('') || '<tr><td colspan="3" class="muted">No excavators or heavy vehicles in the fleet.</td></tr>'}
             </tbody></table></div>`;
           host.querySelector('[data-hub-qr]').onclick = (e) => qrStickers(list, e.currentTarget);
-          host.querySelector('[data-hub-ops]').onclick = () => operators();
           host.querySelectorAll('[data-hub-link]').forEach((a) => a.addEventListener('click', () => close()));
         };
         draw();
@@ -428,66 +461,5 @@ AD.prestartAdmin = (function () {
     });
   }
 
-  function operators() {
-    AD.ui.modal({
-      title: 'Pre start operators',
-      wide: true,
-      body: '<div data-ops></div>',
-      onMount(m) {
-        const host = m.querySelector('[data-ops]');
-        const draw = () => {
-          const ops = (AD.store.all('operators') || []).slice().sort((a, b) => String(a.name).localeCompare(String(b.name)));
-          host.innerHTML = `
-            <p class="rep-lede">Operators can only do pre starts: they can't see anything else in Astrea Drive. Office staff don't need adding here.</p>
-            ${!AD.store.available('operators') ? notSetUpNote : ''}
-            ${ops.length ? `<div class="table-wrap"><table class="data"><thead><tr><th>Name</th><th>Email (their sign-in)</th><th>Can do pre starts</th><th class="col-action"><span class="sr-only">Remove</span></th></tr></thead><tbody>
-              ${ops.map((o) => `<tr><td>${esc(o.name)}</td><td>${esc(o.email)}</td>
-                <td><label class="ps-toggle"><input type="checkbox" data-op-active="${esc(o.id)}" ${o.active ? 'checked' : ''}> ${o.active ? 'Yes' : 'No'}</label></td>
-                <td class="col-action"><button class="btn btn-link" data-op-rm="${esc(o.id)}">Remove</button></td></tr>`).join('')}
-            </tbody></table></div>` : '<p class="muted">No operators yet.</p>'}
-            <form class="ps-op-add" novalidate>
-              <div class="field"><label for="op-name">Name</label><input id="op-name" name="name" maxlength="80" autocomplete="off"></div>
-              <div class="field"><label for="op-email">Email</label><input id="op-email" name="email" type="email" maxlength="120" autocomplete="off" placeholder="name@astrea.com.au"></div>
-              <button class="btn btn-primary" type="submit">${I.plus} Add operator</button>
-            </form>
-            <div class="note"><b>Then create their login in Supabase.</b> Authentication › Users › Add user › Create new user: the same email, a password, and tick <i>Auto Confirm User</i>. Give them the email and password; their phone remembers them after the first sign-in.</div>`;
-          host.querySelectorAll('[data-op-active]').forEach((cb) => cb.onchange = async () => {
-            cb.disabled = true;
-            try { await AD.store.update('operators', cb.dataset.opActive, { active: cb.checked }); draw(); } catch (e) { toast(`Couldn't save: ${e.message || e}`, 'error'); cb.checked = !cb.checked; cb.disabled = false; }
-          });
-          host.querySelectorAll('[data-op-rm]').forEach((b) => b.onclick = async () => {
-            const o = AD.store.get('operators', b.dataset.opRm);
-            if (!o) return;
-            const ok = await AD.ui.confirm({ title: 'Remove operator?', message: `${esc(o.name || o.email)} won't be able to do pre starts. Their past pre starts are kept. To stop them signing in at all, also delete their user in Supabase.`, confirmText: 'Remove', danger: true });
-            if (!ok) return;
-            try { await AD.store.remove('operators', o.id); draw(); } catch (e) { toast(`Couldn't remove: ${e.message || e}`, 'error'); }
-          });
-          const f = host.querySelector('.ps-op-add');
-          f.onsubmit = async (e) => {
-            e.preventDefault();
-            // f.elements: on a form, f.name is the form's own name attribute, not the Name field.
-            const name = f.elements.namedItem('name').value.trim(), email = f.elements.namedItem('email').value.trim().toLowerCase();
-            const errors = {};
-            if (!name) errors.name = 'Enter their name.';
-            if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) errors.email = 'Enter the email they sign in with.';
-            else if ((AD.store.all('operators') || []).some((o) => String(o.email).toLowerCase() === email)) errors.email = 'Already on the list.';
-            if (!AD.ui.showErrors(f, errors)) return;
-            const btn = f.querySelector('button[type=submit]');
-            btn.disabled = true;
-            try {
-              await AD.store.insert('operators', { name, email, active: true }, 'op');
-              toast(`${name} added. Now create their login in Supabase.`);
-              draw();
-            } catch (err) {
-              toast(`Couldn't add: ${err.message || err}`, 'error');
-              btn.disabled = false;
-            }
-          };
-        };
-        draw();
-      }
-    });
-  }
-
-  return { tabHtml, wireTab, openRecord, recordPdf, qrStickers, menu, openHub, operators, prestartUrl };
+  return { tabHtml, wireTab, openRecord, recordPdf, qrStickers, menu, openHub, prestartUrl };
 })();

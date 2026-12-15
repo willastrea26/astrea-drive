@@ -95,7 +95,7 @@ AD.store = (function () {
     const yearSince = new Date().getFullYear() + '-01-01';
     const dailySince = rollingSince < yearSince ? rollingSince : yearSince;
     const prestartSince = new Date(Date.now() - PRESTART_DAYS * 86400000).toISOString().slice(0, 10);
-    const [results, readings, workHours, tripStats, workDaily, fuel, vehicleCosts, syncLog, employees, employeeDocs, techDevices, equipment, employeeRates, standpipes, standpipeReadings, standpipeMoves, prestarts, operators] = await Promise.all([
+    const [results, readings, workHours, tripStats, workDaily, fuel, vehicleCosts, syncLog, employees, employeeDocs, techDevices, equipment, employeeRates, standpipes, standpipeReadings, standpipeMoves, prestarts] = await Promise.all([
       Promise.all(TABLES.map(query)),
       loadOptional('odometer_readings', (q) => q.gte('readDate', since), '*', ['id']),
       loadOptional('vehicle_work_hours', (q) => q),
@@ -127,11 +127,10 @@ AD.store = (function () {
       loadOptional('standpipes', (q) => q),
       loadOptional('standpipe_readings', (q) => q, '*', ['id']),
       loadOptional('standpipe_moves', (q) => q, '*', ['id']),
-      // Pre starts done on the phone — optional until create-prestarts.sql is run.
+      // Pre starts sent from the QR codes — optional until create-prestarts.sql is run.
       // The last PRESTART_DAYS only, and without the photos and signatures (fetched
       // when one is opened), so this stays light however many are done.
-      loadOptional('prestarts', (q) => q.gte('checkDate', prestartSince), PRESTART_COLS, ['id']),
-      loadOptional('operators', (q) => q.order('name'))
+      loadOptional('prestarts', (q) => q.gte('checkDate', prestartSince), PRESTART_COLS, ['id'])
     ]);
     const next = {};
     results.forEach((r, i) => {
@@ -154,7 +153,6 @@ AD.store = (function () {
     next.standpipe_readings = standpipeReadings;
     next.standpipe_moves = standpipeMoves;
     next.prestarts = prestarts;
-    next.operators = operators;
     next.toll_entries = db.toll_entries || [];   // loaded on demand (loadTolls), kept across refreshes
     db = next;
     emit('*');
