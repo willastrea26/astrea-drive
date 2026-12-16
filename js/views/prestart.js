@@ -247,10 +247,10 @@ AD.views.prestart = (function () {
           <span class="ps-unit"><input name="r-${r.key}" inputmode="decimal" value="${val(A.readings[r.key])}">${r.unit ? `<i>${esc(r.unit)}</i>` : ''}</span></label>`).join('')}
       </section>
 
-      <section class="ps-sec"><h2>Fit for duty</h2>
+      ${form.fit.length ? `<section class="ps-sec"><h2>Fit for duty</h2>
         ${form.fit.map((f, i) => `<div class="ps-q" data-fit="${i}"><p>${esc(f.q)}</p>${seg('data-ans', ['Yes', 'No'], A.fit[i])}<p class="ps-warn" hidden></p></div>`).join('')}
         <div class="ps-note ps-note-bad" data-unfit hidden><b>Don't operate ${esc(v.id)}.</b> You've answered Yes to one of the first ${F.UNFIT_COUNT} questions: contact management now to tell them you're unfit for duty. You can still send this pre start so it's recorded.</div>
-      </section>
+      </section>` : ''}
 
       <section class="ps-sec"><h2>Checks</h2>
         <p class="ps-hint">Tap <b>Check</b> if it's OK${hasNA ? `, or <b>N/A</b> if it doesn't apply to ${esc(v.id)}` : ''}. Tap <b>Damaged</b> to say what's wrong and add a photo; a defect is raised for the workshop.</p>
@@ -326,8 +326,9 @@ AD.views.prestart = (function () {
       }, 300);
     };
 
-    // --- fit for duty
+    // --- fit for duty (not on every form: the excavator's JR form has none)
     function showFit() {
+      if (!form.fit.length) return;
       let unfit = false;
       form.fit.forEach((f, i) => {
         const ans = A.fit[i];

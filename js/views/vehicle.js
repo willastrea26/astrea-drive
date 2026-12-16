@@ -1357,19 +1357,19 @@ AD.views.vehicle = (function () {
     help: 'rego, next service and standpipe meter number'
   };
   const PRESTART = {
-    // Version 2 of the form, with the JR Safety daily plant inspection checks.
+    // The JR Safety "Daily Plant Inspection Check List" (version 3 of the excavator form): one page, a
+    // column per day of the week. Its fields are in two columns, so each has its own x and room:
+    // [y, value, x, room].
     Excavator: {
-      title: 'Excavator Pre Start Checklist',
-      pdf: 'assets/forms/excavator-pre-start-checklist-2.pdf',
+      title: 'Daily Plant Inspection Check List',
+      pdf: 'assets/forms/excavator-pre-start-checklist-3.pdf',
       fields: [
-        [501.4, (v) => v.id],                                                                                     // Plant Number
-        [473.9, (v) => [v.type, v.capacity ? `(${v.capacity})` : ''].filter(Boolean).join(' ')],                  // Plant Description
-        [446.5, (v) => [v.make, String(v.model || '').split(' — ')[0]].filter(Boolean).join(' ')],                // Make & Model
-        [419.0, (v) => v.vin],                                                                                    // Serial No (the VIN field)
-        [391.5, (v) => (v.rego && v.rego !== v.id ? v.rego : '')],                                                // Registration
-        [336.4, nextHours]                                                                                        // Next Service Due at how many hours?
+        [712.2, (v) => [v.id, [v.type, v.capacity ? `(${v.capacity})` : ''].filter(Boolean).join(' ')].filter(Boolean).join(' - '), 122, 161],  // Plant Description
+        [692.7, (v) => [v.make, String(v.model || '').split(' — ')[0]].filter(Boolean).join(' '), 122, 161],    // Make & Model
+        [673.2, (v) => v.vin, 122, 161],                                                                        // Serial No (the VIN field)
+        [712.2, (v) => (v.rego && v.rego !== v.id ? v.rego : ''), 395.6, 161]                                   // Registration
       ],
-      help: 'plant number, description, make and model, serial number, registration and next service hours'
+      help: 'plant number and description, make and model, serial number and registration'
     },
     'Vac truck': HEAVY_PRESTART,
     'Tipper truck': HEAVY_PRESTART
@@ -1404,14 +1404,14 @@ AD.views.vehicle = (function () {
       const pdf = await lib.PDFDocument.load(bytes);
       const font = await pdf.embedFont(lib.StandardFonts.Helvetica);
       const page = pdf.getPage(0);
-      const put = (y, value) => {
+      const put = (y, value, x = PRESTART_X, room = PRESTART_MAX_W) => {
         // Helvetica here only covers Latin-1: dashes become hyphens, anything else outside it is dropped.
         let t = String(value || '').replace(/[\u2013\u2014]/g, '-').replace(/[^\x20-\x7E\u00A0-\u00FF]/g, '').trim();
         if (!t) return;
-        while (t.length > 1 && font.widthOfTextAtSize(t, PRESTART_SIZE) > PRESTART_MAX_W) t = t.slice(0, -4).trimEnd() + '...';
-        page.drawText(t, { x: PRESTART_X, y, size: PRESTART_SIZE, font, color: lib.rgb(0.1, 0.1, 0.1) });
+        while (t.length > 1 && font.widthOfTextAtSize(t, PRESTART_SIZE) > room) t = t.slice(0, -4).trimEnd() + '...';
+        page.drawText(t, { x, y, size: PRESTART_SIZE, font, color: lib.rgb(0.1, 0.1, 0.1) });
       };
-      form.fields.forEach(([y, value]) => put(y, value(v)));
+      form.fields.forEach(([y, value, x, room]) => put(y, value(v), x, room));
       pdf.setTitle(`${v.id} ${form.title}`);
       const url = URL.createObjectURL(new Blob([await pdf.save()], { type: 'application/pdf' }));
       saveAs(url, name);

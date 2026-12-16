@@ -1,9 +1,9 @@
 /*
  * Pre start forms: what the operator fills in on the phone, per machine type.
  * The wording follows the paper forms in assets/forms: the Formitize Heavy
- * Vehicle Pre Start, and the excavator form in the same layout with the
- * checks from the JR Safety "Daily Plant Inspection Check List". Light
- * vehicles don't do pre starts.
+ * Vehicle Pre Start, and for excavators the JR Safety "Daily Plant
+ * Inspection Check List" (with an Astrea badge). Light vehicles don't do
+ * pre starts.
  *
  * Each check has a short title (shown large, used for the defect it raises)
  * and the detail from the paper form. `n` keeps the paper form's numbering,
@@ -24,12 +24,24 @@ AD.prestartForms = (function () {
     { q: 'Are you under the influence of any illicit drug?', bad: 'Yes' }
   ];
   const UNFIT_COUNT = 4;
+  // The excavator's fit for duty questions in versions 1 and 2 of its form, for
+  // showing and printing those pre starts (version 3, the JR form, has none).
+  const EXCAVATOR_FIT = fitIntro.concat([
+    { q: 'Are you taking prescription drugs that may interfere with your ability to operate the excavator?', bad: 'Yes' },
+    { q: 'Do you have an existing medical condition that may interfere with your ability to operate the excavator?', bad: 'Yes' },
+    { q: 'Have you had a sufficient rest period between shifts?', bad: 'No' },
+    { q: 'Are you trained and authorised to operate this excavator?', bad: 'No' }
+  ]);
 
-  // Version 1 (to 16 Dec 2026) had Astrea's own 14 excavator checks; version 2
-  // has the JR Safety daily plant inspection checks.
+  // The excavator pre start is the JR Safety "Daily Plant Inspection Check
+  // List" the supervisor uses: its checks and fault questions, nothing else
+  // (no fit for duty or lifting declaration, as the JR form has neither).
+  // Version 1 (to 16 Dec 2026) had Astrea's own 14 checks; version 2 (16 Dec)
+  // had the JR checks plus fit for duty and a lifting declaration, on the
+  // long Astrea form; version 3 (from 17 Dec) is the JR form itself.
   const excavator = {
     key: 'excavator',
-    version: 2,
+    version: 3,
     title: 'Excavator Pre Start Checklist',
     label: 'Excavator pre start',
     locationLabel: 'Job site',
@@ -43,12 +55,7 @@ AD.prestartForms = (function () {
     ],
     // The fault questions from the JR form: asked once a fault is reported.
     faults: true,
-    fit: fitIntro.concat([
-      { q: 'Are you taking prescription drugs that may interfere with your ability to operate the excavator?', bad: 'Yes' },
-      { q: 'Do you have an existing medical condition that may interfere with your ability to operate the excavator?', bad: 'Yes' },
-      { q: 'Have you had a sufficient rest period between shifts?', bad: 'No' },
-      { q: 'Are you trained and authorised to operate this excavator?', bad: 'No' }
-    ]),
+    fit: [],
     items: [
       { n: '1', title: 'Cabin', detail: 'Access, egress, seating, seatbelts, loose objects, controls, ROPS or FOPS' },
       { n: '2', title: 'Visibility', detail: 'Windscreen, windows, wipers, washers, mirrors' },
@@ -64,9 +71,7 @@ AD.prestartForms = (function () {
       { n: '12', title: 'Hitch (safety pin)', detail: 'Wear' },
       { n: '13', title: 'Articulated joint/linkage', detail: '' },
       { n: '14', title: 'Environmental spill kit', detail: '' },
-      { n: '15', title: 'Plant security', detail: '' },
-      { n: '16', title: 'Lifting declaration', detail: 'Only if lifting today. I confirm the excavator is set up for lifting: load chart in the cab, lifting point marked with its working load limit, hose burst valves fitted and overload warning device working',
-        declaration: true, na: 'N/A - not lifting' }
+      { n: '15', title: 'Plant security', detail: '' }
     ].map((it) => Object.assign({ na: 'N/A' }, it))
   };
 
@@ -121,6 +126,7 @@ AD.prestartForms = (function () {
     byKey: (key) => BY_KEY[key] || null,
     has: (type) => !!BY_TYPE[type],
     TYPES: Object.keys(BY_TYPE),
-    UNFIT_COUNT
+    UNFIT_COUNT,
+    EXCAVATOR_FIT
   };
 })();

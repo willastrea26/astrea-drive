@@ -32,8 +32,9 @@ AD.prestartAdmin = (function () {
   const machines = () => AD.store.all('vehicles').filter((v) => F.has(v.type))
     .sort((a, b) => F.TYPES.indexOf(a.type) - F.TYPES.indexOf(b.type) || String(a.id).localeCompare(String(b.id), undefined, { numeric: true }));
 
-  // Excavator pre starts from 16 Dec 2026 are on version 2 of the form (the JR Safety checks); older ones keep version 1.
-  const excavatorV2 = (p) => p.form === 'excavator' && Number((p.readings || {}).formVersion) >= 2;
+  // Which version of the excavator form a pre start was done on (prestart-forms.js): 1 before 16 Dec 2026,
+  // 2 on 16 Dec (the JR checks on the long Astrea form), 3 from 17 Dec (the JR form itself). 0 if not an excavator's.
+  const exVersion = (p) => (p.form === 'excavator' ? Number((p.readings || {}).formVersion) || 1 : 0);
   // The operator said a fault is a safety hazard or needs immediate repair (the excavator form's fault questions).
   const parkIt = (p) => { const r = p.readings || {}; return r.faultHazard === 'Yes' || r.faultRepair === 'Yes'; };
   function resultBadge(p) {
@@ -156,7 +157,7 @@ AD.prestartAdmin = (function () {
         const faultQs = [['faultHazard', 'Does the fault constitute a safety hazard?'], ['faultRepair', 'Does the machine require immediate repair?']]
           .filter(([k]) => r0[k]).map(([k, q]) => `<li><span>${esc(q)}</span><b class="${r0[k] === 'Yes' ? 'ps-bad' : ''}">${esc(r0[k])}</b></li>`).join('');
         const reported = r0.faultReportedTo ? `<p class="t2">Fault reported to ${esc(r0.faultReportedTo)}${r0.faultPosition ? ` (${esc(r0.faultPosition)})` : ''}</p>` : '';
-        const faultsTitle = excavatorV2(p) ? 'Faults and defects' : 'Other comments';
+        const faultsTitle = exVersion(p) >= 2 ? 'Faults and defects' : 'Other comments';
         body.innerHTML = `
           <div class="ps-rec-top">${resultBadge(p)} <span class="t2">Sent ${esc(T.fmtDateTime(p.submittedAt))}</span>
             <button class="btn btn-sm btn-primary" data-ps-pdf>${I.download} Download PDF</button></div>
@@ -165,15 +166,16 @@ AD.prestartAdmin = (function () {
           <dl class="ps-rec-dl">
             <div><dt>Operator</dt><dd>${esc(p.operatorName)}${p.operatorEmail && p.operatorEmail !== p.operatorName ? ` <span class="t2">${esc(p.operatorEmail)}</span>` : ''}</dd></div>
             ${p.otherOperators ? `<div><dt>Additional operator(s)</dt><dd>${esc(p.otherOperators)}</dd></div>` : ''}
-            <div><dt>${excavatorV2(p) ? 'Job site' : 'Location'}</dt><dd>${esc(p.location)}</dd></div>
+            <div><dt>${exVersion(p) >= 2 ? 'Job site' : 'Location'}</dt><dd>${esc(p.location)}</dd></div>
             ${readings.map(([k, x]) => `<div><dt>${esc(k)}</dt><dd>${esc(x)}</dd></div>`).join('')}
           </dl>
-          <h3 class="ps-rec-h">Fit for duty</h3>
-          <ul class="ps-rec-list">${(p.fit || []).map((f, i) => {
-            const q = form && form.fit[i];
+          ${(p.fit || []).length ? `<h3 class="ps-rec-h">Fit for duty</h3>
+          <ul class="ps-rec-list">${p.fit.map((f, i) => {
+            // An excavator pre start's questions were version 2's (the current form has none)
+            const q = (form && form.fit[i]) || (exVersion(p) && F.EXCAVATOR_FIT[i]);
             const bad = q && f.answer === q.bad;
             return `<li><span>${esc(f.q)}</span><b class="${bad ? 'ps-bad' : ''}">${esc(f.answer || '—')}</b></li>`;
-          }).join('')}</ul>
+          }).join('')}</ul>` : ''}
           <h3 class="ps-rec-h">Checks</h3>
           <ul class="ps-rec-list">${(p.items || []).map((it) => `<li class="${it.result === 'Damaged' ? 'ps-rec-bad' : ''}">
               <span><b>${esc(it.n)}. ${esc(it.label)}</b>${it.detail ? `<small>${esc(it.detail)}</small>` : ''}
@@ -223,8 +225,41 @@ AD.prestartAdmin = (function () {
     [528.9, (p) => p.location]                                                            // Location
   ];
   const modelOf = (v) => String((v && v.model) || '').split(' — ')[0];
+  // The JR form's Plant Description: the plant number, then what it is (e.g. "AEX03 - Excavator (5.5T)").
+  const plantDescription = (id, v) => [id, [(v && v.type) || 'Excavator', v && v.capacity ? `(${v.capacity})` : ''].filter(Boolean).join(' ')].filter(Boolean).join(' - ');
   const TEMPLATES = {
-    // Version 2 of the excavator form: the JR Safety daily plant inspection checks.
+    // Version 3 of the excavator form (from 17 Dec 2026): the JR Safety "Daily Plant Inspection Check
+    // List" itself, on one page with a column per day of the week. Its own filler: fillJr below.
+    excavatorJr: {
+      pdf: 'assets/forms/excavator-pre-start-checklist-3.pdf',
+      layout: 'jr',
+      // [x, label baseline, room] of each underlined field, then its value
+      fields: [
+        [122, 751.2, 161, (p) => T.fmtKey(p.checkDate)],                                              // Date
+        [122, 731.7, 161, (p, v, r) => r.workingFor],                                                 // Working For
+        [122, 712.2, 161, (p, v) => plantDescription(p.vehicleId, v)],                                // Plant Description
+        [122, 692.7, 161, (p, v) => (v ? [v.make, modelOf(v)].filter(Boolean).join(' ') : '')],       // Make & Model
+        [122, 673.2, 161, (p, v) => (v && v.vin) || ''],                                              // Serial No (the vehicle's VIN field)
+        [395.6, 751.2, 161, (p, v, r) => r.company],                                                  // Company Name
+        [395.6, 731.7, 161, (p) => p.location],                                                       // Job Site
+        [395.6, 712.2, 161, (p, v) => (v && v.rego && v.rego !== v.id ? v.rego : '')],                // Registration
+        [395.6, 692.7, 161, (p, v, r) => hrs(r.hours)]                                                // Hour Meter
+      ],
+      days: [402.9, 426.9, 450.9, 474.9, 498.9, 522.9, 546.9],   // centre of each day's column, Sunday first
+      dayW: 24,
+      table: [593.3, 364.7],                                     // top of the heading row, bottom of the last check
+      // Centre of each check's row: checks 1 to 15
+      rows: [570.4, 556.2, 542.0, 527.9, 513.7, 499.5, 485.3, 471.1, 456.9, 442.7, 428.5, 414.3, 400.1, 385.9, 371.8],
+      // Operator's Name and Operator's Initial: the bottom of each row, where names start, the initial cell
+      operators: { rows: [318.9, 300.9, 282.9, 264.9], nameX: 41.7, nameW: 343, signX: 394.9, signW: 160 },
+      // Details of faults or defects and action taken: [x, baseline, room] of each line
+      details: [[228.2, 241.2, 329], [38, 223.2, 519], [38, 205.2, 519], [38, 187.2, 519], [38, 169.2, 519]],
+      reportedTo: [113.7, 147.4, 129], position: [298.3, 147.4, 129], date: [469.3, 147.4, 88],
+      // Centre and half-width of YES and NO, for circling
+      yesNo: { faultHazard: [[256.0, 129.2, 13.2], [290.0, 129.2, 11.2]], faultRepair: [[256.0, 111.2, 13.2], [290.0, 111.2, 11.2]] },
+      sent: [559.3, 20.7]                                        // right end of the footer's second line
+    },
+    // Version 2 of the excavator form (16 Dec 2026): the JR Safety checks on the long Astrea form.
     excavator2: {
       pdf: 'assets/forms/excavator-pre-start-checklist-2.pdf',
       fields: [
@@ -330,6 +365,39 @@ AD.prestartAdmin = (function () {
     });
     return out;
   }
+  // A signature cropped to its ink, so it fills a small box (the JR form's Operator's Initial cell)
+  // rather than shrinking the whole signing box, white space and all, into it.
+  function trimInk(src) {
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const c = document.createElement('canvas');
+          c.width = img.naturalWidth; c.height = img.naturalHeight;
+          const g = c.getContext('2d');
+          g.drawImage(img, 0, 0);
+          const { data, width, height } = g.getImageData(0, 0, c.width, c.height);
+          let x0 = width, y0 = height, x1 = -1, y1 = -1;
+          for (let y = 0; y < height; y++) {
+            for (let x = 0; x < width; x++) {
+              const i = (y * width + x) * 4;
+              if (data[i + 3] > 40 && (data[i] < 200 || data[i + 1] < 200 || data[i + 2] < 200)) {
+                if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+              }
+            }
+          }
+          if (x1 < 0) { resolve(src); return; }
+          x0 = Math.max(0, x0 - 3); y0 = Math.max(0, y0 - 3); x1 = Math.min(width - 1, x1 + 3); y1 = Math.min(height - 1, y1 + 3);
+          const out = document.createElement('canvas');
+          out.width = x1 - x0 + 1; out.height = y1 - y0 + 1;
+          out.getContext('2d').drawImage(c, x0, y0, out.width, out.height, 0, 0, out.width, out.height);
+          resolve(out.toDataURL('image/png'));
+        } catch (e) { resolve(src); }
+      };
+      img.onerror = () => resolve(src);
+      img.src = src;
+    });
+  }
   function dataBytes(src) {
     const b64 = String(src).split(',')[1] || '';
     const bin = atob(b64);
@@ -345,7 +413,10 @@ AD.prestartAdmin = (function () {
 
   /** One pre start written onto its paper form: the pdf-lib document, not yet saved. */
   async function buildForm(p, v) {
-    const tpl = excavatorV2(p) ? TEMPLATES.excavator2 : TEMPLATES[p.form] || TEMPLATES[v && v.type === 'Excavator' ? 'excavator' : 'heavy'];
+    // Each pre start goes on the form it was done on: an excavator's by its form version (exVersion).
+    const ver = exVersion(p);
+    const tpl = ver >= 3 ? TEMPLATES.excavatorJr : ver === 2 ? TEMPLATES.excavator2
+      : TEMPLATES[p.form] || TEMPLATES[v && v.type === 'Excavator' ? 'excavator' : 'heavy'];
     const formDef = F.byKey(p.form) || F.forType(v && v.type) || { title: 'Pre Start Checklist' };
     const [lib, bytes] = await Promise.all([loadPdfLib(), loadTemplate(tpl.pdf)]);
     const { rgb, StandardFonts, LineCapStyle } = lib;
@@ -367,10 +438,10 @@ AD.prestartAdmin = (function () {
     };
     // The last line shown of a cut-short note: as much as fits, then a pointer to the full text.
     const MORE = '... (full note on the last page)';
-    const cutLine = (s, size, width) => {
+    const cutLine = (s, size, width, more = MORE) => {
       let t = winAnsi(s);
-      while (t.length && font.widthOfTextAtSize(t + MORE, size) > width) t = t.slice(0, -1);
-      return t.trimEnd() + MORE;
+      while (t.length && font.widthOfTextAtSize(t + more, size) > width) t = t.slice(0, -1);
+      return t.trimEnd().replace(/[.,;:]+$/, '') + more;
     };
     const tick = (page, boxX, y, color) => {
       const cx = boxX + 4.15, cy = y + 3.4;
@@ -414,71 +485,154 @@ AD.prestartAdmin = (function () {
       }
     }
 
-    // Title bar: when it was sent
-    const sent = winAnsi(`Sent ${T.fmtDateTime(p.submittedAt)} on Astrea Drive`);
-    pages[0].drawText(sent, { x: COL_RIGHT - 8 - font.widthOfTextAtSize(sent, 8.5), y: 726.3, size: 8.5, font, color: WHITE });
+    // The long Astrea-layout forms: heavy vehicles, and excavator pre starts before 17 Dec 2026.
+    async function fillAstrea() {
+      // Title bar: when it was sent
+      const sent = winAnsi(`Sent ${T.fmtDateTime(p.submittedAt)} on Astrea Drive`);
+      pages[0].drawText(sent, { x: COL_RIGHT - 8 - font.widthOfTextAtSize(sent, 8.5), y: 726.3, size: 8.5, font, color: WHITE });
 
-    // Details
-    tpl.fields.forEach(([y, fn]) => {
-      const val = fn(p, v, r, vac);
-      if (val != null && val !== '') text(pages[0], oneLine(val, 9.5, VAL_W), VAL_X, y, 9.5, font, val === 'N/A' ? MUTEDC : INKC);
-    });
-
-    // Fit for duty
-    (p.fit || []).forEach((f, i) => {
-      const at = tpl.fit[i];
-      const q = formDef.fit && formDef.fit[i];
-      if (!at || !BOX[f.answer]) return;
-      tick(pages[at[0]], BOX[f.answer], at[1], q && f.answer === q.bad ? REDC : INKC);
-    });
-
-    // Checks
-    const byN = {};
-    (p.items || []).forEach((it) => { byN[String(it.n)] = it; });
-    for (const [n, at] of Object.entries(tpl.items)) {
-      const page = pages[at[0]];
-      const it = byN[n];
-      if (!it) { noteRow(page, at[2], 'N/A: not part of this machine\'s pre start', MUTEDC); continue; }
-      const res = String(it.result || '');
-      const boxX = res === 'Check' ? BOX.Check : res === 'Damaged' ? BOX.Damaged : /^N\/A/i.test(res) ? BOX.NA : null;
-      if (boxX != null) tick(page, boxX, at[1], res === 'Damaged' ? REDC : INKC);
-      else if (res) text(page, oneLine(res, 8.5, 180), 373.5, at[1], 8.5);
-      const over = it.note ? noteRow(page, at[2], it.note) : false;
-      const list = photos[it.n] || [];
-      await thumbs(page, at[3], list);
-      if (at[4] && p.declarationSignature && res === 'Check') {
-        const bottom = at[4] - 19.9;
-        await drawFit(page, p.declarationSignature, VAL_X, bottom + 3.5, 280, 40);
-      }
-      if (list.length || over) extras.push({ title: `${it.n}. ${it.label || ''}: ${res || '-'}`, note: it.note, photos: list, red: res === 'Damaged' });
-    }
-
-    // Other comments (on the excavator form: faults and defects), their photos, the fault questions, sign off
-    const last = pages[tpl.comments[0]];
-    const commentsTitle = tpl.commentsTitle || 'Other comments';
-    if (p.comments) {
-      const lines = wrapText(font, 8.5, p.comments, VAL_W);
-      const max = Math.floor((tpl.comments[1] - tpl.comments[2] - 6) / 10);
-      const shown = lines.length > max ? lines.slice(0, max) : lines;
-      if (lines.length > max) shown[max - 1] = cutLine(shown[max - 1], 8.5, VAL_W);
-      shown.forEach((l, i) => last.drawText(l, { x: VAL_X, y: tpl.comments[1] - 12 - i * 10, size: 8.5, font, color: INKC }));
-      if (lines.length > max || (photos.comments || []).length) extras.push({ title: commentsTitle, note: p.comments, photos: photos.comments || [] });
-    } else if ((photos.comments || []).length) {
-      extras.push({ title: commentsTitle, note: '', photos: photos.comments });
-    }
-    await thumbs(last, tpl.commentPhoto[1], photos.comments);
-    if (tpl.faults) {
-      const fz = tpl.faults;
-      if (r.faultReportedTo) {
-        text(pages[fz.reportedTo[0]], oneLine(r.faultReportedTo, 9.5, VAL_W), VAL_X, fz.reportedTo[1]);
-        text(pages[fz.date[0]], T.fmtKey(p.checkDate), VAL_X, fz.date[1]);      // reported on the day: it's on the pre start
-      }
-      if (r.faultPosition) text(pages[fz.position[0]], oneLine(r.faultPosition, 9.5, VAL_W), VAL_X, fz.position[1]);
-      [['faultHazard', fz.hazard], ['faultRepair', fz.repair]].forEach(([k, at]) => {
-        if (BOX[r[k]] && (r[k] === 'Yes' || r[k] === 'No')) tick(pages[at[0]], BOX[r[k]], at[1], r[k] === 'Yes' ? REDC : INKC);
+      // Details
+      tpl.fields.forEach(([y, fn]) => {
+        const val = fn(p, v, r, vac);
+        if (val != null && val !== '') text(pages[0], oneLine(val, 9.5, VAL_W), VAL_X, y, 9.5, font, val === 'N/A' ? MUTEDC : INKC);
       });
+
+      // Fit for duty
+      (p.fit || []).forEach((f, i) => {
+        const at = tpl.fit[i];
+        const q = (formDef.fit && formDef.fit[i]) || (ver && F.EXCAVATOR_FIT[i]);
+        if (!at || !BOX[f.answer]) return;
+        tick(pages[at[0]], BOX[f.answer], at[1], q && f.answer === q.bad ? REDC : INKC);
+      });
+
+      // Checks
+      const byN = {};
+      (p.items || []).forEach((it) => { byN[String(it.n)] = it; });
+      for (const [n, at] of Object.entries(tpl.items)) {
+        const page = pages[at[0]];
+        const it = byN[n];
+        if (!it) { noteRow(page, at[2], 'N/A: not part of this machine\'s pre start', MUTEDC); continue; }
+        const res = String(it.result || '');
+        const boxX = res === 'Check' ? BOX.Check : res === 'Damaged' ? BOX.Damaged : /^N\/A/i.test(res) ? BOX.NA : null;
+        if (boxX != null) tick(page, boxX, at[1], res === 'Damaged' ? REDC : INKC);
+        else if (res) text(page, oneLine(res, 8.5, 180), 373.5, at[1], 8.5);
+        const over = it.note ? noteRow(page, at[2], it.note) : false;
+        const list = photos[it.n] || [];
+        await thumbs(page, at[3], list);
+        if (at[4] && p.declarationSignature && res === 'Check') {
+          const bottom = at[4] - 19.9;
+          await drawFit(page, p.declarationSignature, VAL_X, bottom + 3.5, 280, 40);
+        }
+        if (list.length || over) extras.push({ title: `${it.n}. ${it.label || ''}: ${res || '-'}`, note: it.note, photos: list, red: res === 'Damaged' });
+      }
+
+      // Other comments (on the excavator form: faults and defects), their photos, the fault questions, sign off
+      const last = pages[tpl.comments[0]];
+      const commentsTitle = tpl.commentsTitle || 'Other comments';
+      if (p.comments) {
+        const lines = wrapText(font, 8.5, p.comments, VAL_W);
+        const max = Math.floor((tpl.comments[1] - tpl.comments[2] - 6) / 10);
+        const shown = lines.length > max ? lines.slice(0, max) : lines;
+        if (lines.length > max) shown[max - 1] = cutLine(shown[max - 1], 8.5, VAL_W);
+        shown.forEach((l, i) => last.drawText(l, { x: VAL_X, y: tpl.comments[1] - 12 - i * 10, size: 8.5, font, color: INKC }));
+        if (lines.length > max || (photos.comments || []).length) extras.push({ title: commentsTitle, note: p.comments, photos: photos.comments || [] });
+      } else if ((photos.comments || []).length) {
+        extras.push({ title: commentsTitle, note: '', photos: photos.comments });
+      }
+      await thumbs(last, tpl.commentPhoto[1], photos.comments);
+      if (tpl.faults) {
+        const fz = tpl.faults;
+        if (r.faultReportedTo) {
+          text(pages[fz.reportedTo[0]], oneLine(r.faultReportedTo, 9.5, VAL_W), VAL_X, fz.reportedTo[1]);
+          text(pages[fz.date[0]], T.fmtKey(p.checkDate), VAL_X, fz.date[1]);      // reported on the day: it's on the pre start
+        }
+        if (r.faultPosition) text(pages[fz.position[0]], oneLine(r.faultPosition, 9.5, VAL_W), VAL_X, fz.position[1]);
+        [['faultHazard', fz.hazard], ['faultRepair', fz.repair]].forEach(([k, at]) => {
+          if (BOX[r[k]] && (r[k] === 'Yes' || r[k] === 'No')) tick(pages[at[0]], BOX[r[k]], at[1], r[k] === 'Yes' ? REDC : INKC);
+        });
+      }
+      if (p.signature) await drawFit(pages[tpl.signOff[0]], p.signature, VAL_X, tpl.signOff[1] - 26.8 + 4, 300, 54);
     }
-    if (p.signature) await drawFit(pages[tpl.signOff[0]], p.signature, VAL_X, tpl.signOff[1] - 26.8 + 4, 300, 54);
+
+    // The JR Safety daily plant inspection check list (excavators from 17 Dec 2026): one page, a column
+    // per day. Photos, and fault details too long for the lines, go on the extra pages.
+    async function fillJr() {
+      const pg = pages[0];
+      tpl.fields.forEach(([x, y, w, fn]) => {
+        const val = fn(p, v, r);
+        if (val != null && val !== '') text(pg, oneLine(val, 9.5, w), x, y);
+      });
+
+      // Checks: a tick, a red cross or N/A in the column for the day of the pre start, which is shaded
+      const [yy, mm, dd] = String(p.checkDate).split('-').map(Number);
+      const cx = tpl.days[new Date(yy, mm - 1, dd).getDay()];
+      if (cx) {
+        pg.drawRectangle({ x: cx - tpl.dayW / 2, y: tpl.table[1], width: tpl.dayW, height: tpl.table[0] - tpl.table[1], color: rgb(0.12, 0.44, 0.87), opacity: 0.1 });
+        const stroke = (a, b, color) => pg.drawLine({ start: { x: a[0], y: a[1] }, end: { x: b[0], y: b[1] }, thickness: 1.5, color, lineCap: LineCapStyle.Round });
+        (p.items || []).forEach((it) => {
+          const cy = tpl.rows[Number(it.n) - 1];
+          const res = String(it.result || '');
+          if (!cy) return;
+          if (res === 'Check') { stroke([cx - 3.4, cy + 0.1], [cx - 1, cy - 2.6], INKC); stroke([cx - 1, cy - 2.6], [cx + 3.8, cy + 3.6], INKC); }
+          else if (res === 'Damaged') { stroke([cx - 3, cy - 3], [cx + 3, cy + 3], REDC); stroke([cx - 3, cy + 3], [cx + 3, cy - 3], REDC); }
+          else if (/^N\/A/i.test(res)) pg.drawText('N/A', { x: cx - bold.widthOfTextAtSize('N/A', 6.5) / 2, y: cy - 2.3, size: 6.5, font: bold, color: MUTEDC });
+        });
+      }
+
+      // Operators: the operator signs in their Initial cell; anyone else who operated it is listed below
+      const op = tpl.operators;
+      const others = String(p.otherOperators || '').split(/\s*(?:[,;/&\n]|\band\b)\s*/i).map((s) => s.trim()).filter(Boolean);
+      let names = [p.operatorName].concat(others).filter(Boolean);
+      if (names.length > op.rows.length) names = names.slice(0, op.rows.length - 1).concat(names.slice(op.rows.length - 1).join(', '));
+      names.forEach((nm, i) => text(pg, oneLine(nm, 9.5, op.nameW), op.nameX, op.rows[i] + 5.8));
+      if (p.signature) await drawFit(pg, await trimInk(p.signature), op.signX, op.rows[0] + 2, op.signW, 14);
+
+      // Details of faults or defects and action taken: each damaged check and its note, then the comments
+      const paras = (p.items || []).filter((it) => it.result === 'Damaged')
+        .map((it) => `${it.label || `Check ${it.n}`}: ${it.note || 'damaged'}`)
+        .concat(String(p.comments || '').split(/\r?\n/));
+      const lines = [];
+      paras.forEach((para) => {
+        let line = '';
+        const room = () => tpl.details[Math.min(lines.length, tpl.details.length - 1)][2];
+        winAnsi(para).split(' ').filter(Boolean).forEach((word) => {
+          const t = line ? `${line} ${word}` : word;
+          if (font.widthOfTextAtSize(t, 9) <= room()) { line = t; return; }
+          if (line) lines.push(line);
+          line = word;
+        });
+        if (line) lines.push(line);
+      });
+      const over = lines.length > tpl.details.length;
+      lines.slice(0, tpl.details.length).forEach((l, i) => {
+        const [x, y, w] = tpl.details[i];
+        text(pg, over && i === tpl.details.length - 1 ? cutLine(l, 9, w, '... (in full on page 2)') : oneLine(l, 9, w), x, y, 9);
+      });
+      if (over) extras.push({ title: 'Details of faults or defects and action taken', note: paras.filter(Boolean).join('\n'), photos: [] });
+      (p.items || []).forEach((it) => {
+        const list = photos[it.n] || [];
+        if (list.length) extras.push({ title: `${it.n}. ${it.label || ''}: ${it.result || '-'}`, note: it.note, photos: list, red: it.result === 'Damaged' });
+      });
+      if ((photos.comments || []).length) extras.push({ title: 'Faults and defects', note: p.comments, photos: photos.comments });
+
+      // Fault reported to, Position, Date (reported on the day: it's on the pre start); YES or NO circled
+      if (r.faultReportedTo) {
+        text(pg, oneLine(r.faultReportedTo, 9.5, tpl.reportedTo[2]), tpl.reportedTo[0], tpl.reportedTo[1]);
+        text(pg, T.fmtKey(p.checkDate), tpl.date[0], tpl.date[1]);
+      }
+      if (r.faultPosition) text(pg, oneLine(r.faultPosition, 9.5, tpl.position[2]), tpl.position[0], tpl.position[1]);
+      Object.entries(tpl.yesNo).forEach(([k, at]) => {
+        const i = r[k] === 'Yes' ? 0 : r[k] === 'No' ? 1 : -1;
+        if (i < 0) return;
+        pg.drawEllipse({ x: at[i][0], y: at[i][1], xScale: at[i][2], yScale: 7.2, borderColor: i === 0 ? REDC : INKC, borderWidth: 1.2 });
+      });
+
+      // Footer: when it was sent, and whether there's more on the pages after
+      const sent = oneLine(`Sent ${T.fmtDateTime(p.submittedAt)} on Astrea Drive${extras.length ? ' - more on page 2' : ''}`, 7.4, 230);
+      pg.drawText(sent, { x: tpl.sent[0] - font.widthOfTextAtSize(sent, 7.4), y: tpl.sent[1], size: 7.4, font, color: MUTEDC });
+    }
+
+    if (tpl.layout === 'jr') await fillJr(); else await fillAstrea();
 
     // Extra pages: full-size photos and long notes
     if (extras.length) {
