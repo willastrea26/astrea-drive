@@ -32,8 +32,13 @@ AD.prestartAdmin = (function () {
   const machines = () => AD.store.all('vehicles').filter((v) => F.has(v.type))
     .sort((a, b) => F.TYPES.indexOf(a.type) - F.TYPES.indexOf(b.type) || String(a.id).localeCompare(String(b.id), undefined, { numeric: true }));
 
+  // Excavator pre starts from 16 Dec 2026 are on version 2 of the form (the JR Safety checks); older ones keep version 1.
+  const excavatorV2 = (p) => p.form === 'excavator' && Number((p.readings || {}).formVersion) >= 2;
+  // The operator said a fault is a safety hazard or needs immediate repair (the excavator form's fault questions).
+  const parkIt = (p) => { const r = p.readings || {}; return r.faultHazard === 'Yes' || r.faultRepair === 'Yes'; };
   function resultBadge(p) {
     if (p.unfit) return AD.ui.badge('Unfit for duty', 'red');
+    if (parkIt(p)) return AD.ui.badge('Park the machine', 'red');
     if (p.damagedCount > 0) return AD.ui.badge(`${p.damagedCount} damaged`, 'amber');
     return AD.ui.badge('All OK', 'green');
   }
@@ -136,8 +141,10 @@ AD.prestartAdmin = (function () {
         const form = F.byKey(p.form) || F.forType(v && v.type);
         const photos = p.photos || {};
         const thumbs = (list) => (list && list.length) ? `<div class="ps-rec-photos">${list.map((src, i) => `<img src="${esc(src)}" alt="Photo ${i + 1}" data-ps-zoom>`).join('')}</div>` : '';
-        const SNAP = { standpipeMeter: ['Standpipe', ''], nextServiceHours: ['Next service due', 'hrs'], nextServiceKm: ['Next service due', 'km'] };
-        const readings = Object.entries(p.readings || {}).map(([k, x]) => {
+        const SNAP = { standpipeMeter: ['Standpipe', ''], nextServiceHours: ['Next service due', 'hrs'], nextServiceKm: ['Next service due', 'km'], attachments: ['Attachments fitted', ''] };
+        const r0 = p.readings || {};
+        const FAULT_KEYS = ['faultHazard', 'faultRepair', 'faultReportedTo', 'faultPosition'];
+        const readings = Object.entries(r0).filter(([k]) => k !== 'formVersion' && !FAULT_KEYS.includes(k)).map(([k, x]) => {
           const r = form && form.readings.find((y) => y.key === k);
           const ex = form && form.extras.find((y) => y.key === k);
           const unit = r ? r.unit : SNAP[k] ? SNAP[k][1] : '';
@@ -145,14 +152,20 @@ AD.prestartAdmin = (function () {
           return [label, typeof x === 'number' ? `${fmtNum(x)}${unit ? ' ' + unit : ''}` : x];
         });
         const defects = (p.defectIds || []).map((did) => AD.store.get('defects', did)).filter(Boolean);
+        // The fault questions, when the operator reported a fault on a form that asks them.
+        const faultQs = [['faultHazard', 'Does the fault constitute a safety hazard?'], ['faultRepair', 'Does the machine require immediate repair?']]
+          .filter(([k]) => r0[k]).map(([k, q]) => `<li><span>${esc(q)}</span><b class="${r0[k] === 'Yes' ? 'ps-bad' : ''}">${esc(r0[k])}</b></li>`).join('');
+        const reported = r0.faultReportedTo ? `<p class="t2">Fault reported to ${esc(r0.faultReportedTo)}${r0.faultPosition ? ` (${esc(r0.faultPosition)})` : ''}</p>` : '';
+        const faultsTitle = excavatorV2(p) ? 'Faults and defects' : 'Other comments';
         body.innerHTML = `
           <div class="ps-rec-top">${resultBadge(p)} <span class="t2">Sent ${esc(T.fmtDateTime(p.submittedAt))}</span>
             <button class="btn btn-sm btn-primary" data-ps-pdf>${I.download} Download PDF</button></div>
           ${p.unfit ? `<div class="note note-danger"><b>Operator unfit for duty.</b> They answered Yes to one of the first ${F.UNFIT_COUNT} fit for duty questions.</div>` : ''}
+          ${parkIt(p) ? `<div class="note note-danger"><b>Park the machine.</b> The operator said the fault ${[r0.faultHazard === 'Yes' ? 'is a safety hazard' : '', r0.faultRepair === 'Yes' ? 'needs immediate repair' : ''].filter(Boolean).join(' and ')}. It shouldn't be used until the supervisor or plant operator gives clearance.</div>` : ''}
           <dl class="ps-rec-dl">
             <div><dt>Operator</dt><dd>${esc(p.operatorName)}${p.operatorEmail && p.operatorEmail !== p.operatorName ? ` <span class="t2">${esc(p.operatorEmail)}</span>` : ''}</dd></div>
             ${p.otherOperators ? `<div><dt>Additional operator(s)</dt><dd>${esc(p.otherOperators)}</dd></div>` : ''}
-            <div><dt>Location</dt><dd>${esc(p.location)}</dd></div>
+            <div><dt>${excavatorV2(p) ? 'Job site' : 'Location'}</dt><dd>${esc(p.location)}</dd></div>
             ${readings.map(([k, x]) => `<div><dt>${esc(k)}</dt><dd>${esc(x)}</dd></div>`).join('')}
           </dl>
           <h3 class="ps-rec-h">Fit for duty</h3>
@@ -166,7 +179,8 @@ AD.prestartAdmin = (function () {
               <span><b>${esc(it.n)}. ${esc(it.label)}</b>${it.detail ? `<small>${esc(it.detail)}</small>` : ''}
                 ${it.note ? `<em>${esc(it.note)}</em>` : ''}${thumbs(photos[it.n])}</span>
               <b class="${it.result === 'Damaged' ? 'ps-bad' : it.result === 'Check' ? 'ps-ok' : ''}">${esc(it.result || '—')}</b></li>`).join('')}</ul>
-          ${p.comments || (photos.comments || []).length ? `<h3 class="ps-rec-h">Other comments</h3><p>${esc(p.comments)}</p>${thumbs(photos.comments)}` : ''}
+          ${p.comments || (photos.comments || []).length || faultQs || reported ? `<h3 class="ps-rec-h">${faultsTitle}</h3>${p.comments ? `<p>${esc(p.comments)}</p>` : ''}${thumbs(photos.comments)}
+            ${faultQs ? `<ul class="ps-rec-list">${faultQs}</ul>` : ''}${reported}` : ''}
           ${defects.length || (p.defectIds || []).length ? `<h3 class="ps-rec-h">Defects raised</h3><ul class="ps-rec-defects">${defects.map((d) =>
             `<li>${AD.ui.defectBadge ? AD.ui.defectBadge(d.status) : esc(d.status)} ${esc(d.description)}</li>`).join('') || `<li>${(p.defectIds || []).length} raised (reload to see them)</li>`}</ul>
             <a class="btn btn-sm btn-secondary" href="#/vehicle/${encodeURIComponent(p.vehicleId)}?tab=defects">Open defects</a>` : ''}
@@ -208,7 +222,42 @@ AD.prestartAdmin = (function () {
     [584.0, (p) => p.otherOperators],                                                     // Name/s
     [528.9, (p) => p.location]                                                            // Location
   ];
+  const modelOf = (v) => String((v && v.model) || '').split(' — ')[0];
   const TEMPLATES = {
+    // Version 2 of the excavator form: the JR Safety daily plant inspection checks.
+    excavator2: {
+      pdf: 'assets/forms/excavator-pre-start-checklist-2.pdf',
+      fields: [
+        commonFields[0], commonFields[1],                                                             // Date, Operator Name
+        [611.5, (p) => p.otherOperators],                                                             // Additional Operator/s (if applicable)
+        [584.0, (p, v, r) => r.company],                                                              // Company Name
+        [556.5, (p, v, r) => r.workingFor],                                                           // Working For
+        [528.9, (p) => p.location],                                                                   // Job Site
+        [501.4, (p) => p.vehicleId],                                                                  // Plant Number
+        [473.9, (p, v) => [(v && v.type) || 'Excavator', v && v.capacity ? `(${v.capacity})` : ''].filter(Boolean).join(' ')],  // Plant Description
+        [446.5, (p, v) => (v ? [v.make, modelOf(v)].filter(Boolean).join(' ') : '')],                 // Make & Model
+        [419.0, (p, v) => (v && v.vin) || ''],                                                        // Serial No (the vehicle's VIN field)
+        [391.5, (p, v) => (v && v.rego && v.rego !== v.id ? v.rego : '')],                            // Registration
+        [363.9, (p, v, r) => hrs(r.hours)],                                                           // Hour Meter Reading
+        [336.4, (p, v, r) => hrs(r.nextServiceHours)]                                                 // Next Service Due at how many hours?
+      ],
+      fit: [[0, 272.9], [0, 242.3], [0, 206.9], [0, 166.7], [0, 131.3], [0, 100.8]],
+      items: {
+        1: [1, 755.5, 723.9, 693.5], 2: [1, 636.5, 604.9, 574.4], 3: [1, 517.5, 485.9, 455.5],
+        4: [1, 398.4, 366.9, 336.4], 5: [1, 279.4, 247.8, 217.3], 6: [1, 160.5, 128.9, 98.4],
+        7: [2, 791.5, 759.9, 729.5], 8: [2, 672.5, 641.0, 610.5], 9: [2, 553.5, 522.0, 491.5],
+        10: [2, 434.5, 402.9, 372.4], 11: [2, 315.4, 284.0, 253.5], 12: [2, 196.5, 164.9, 134.4],
+        13: [3, 791.5, 759.9, 729.5], 14: [3, 672.5, 641.0, 610.5], 15: [3, 553.5, 522.0, 491.5],
+        16: [3, 418.6, 371.3, 293.3, 330.8]
+      },
+      comments: [4, 790.4, 717.9],       // Details of faults or defects and action taken
+      commentsTitle: 'Faults and defects',
+      commentPhoto: [4, 700.4],
+      // Fault reported to, Position, Date reported (label baselines); the two Yes/No questions (tick box baselines)
+      faults: { reportedTo: [4, 672.9], position: [4, 645.3], date: [4, 617.9], hazard: [4, 588.4], repair: [4, 557.8] },
+      signOff: [4, 451.4]
+    },
+    // Version 1 (to 16 Dec 2026): Astrea's own 14 excavator checks.
     excavator: {
       pdf: 'assets/forms/excavator-pre-start-checklist.pdf',
       fields: commonFields.concat([
@@ -296,7 +345,7 @@ AD.prestartAdmin = (function () {
 
   /** One pre start written onto its paper form: the pdf-lib document, not yet saved. */
   async function buildForm(p, v) {
-    const tpl = TEMPLATES[p.form] || TEMPLATES[v && v.type === 'Excavator' ? 'excavator' : 'heavy'];
+    const tpl = excavatorV2(p) ? TEMPLATES.excavator2 : TEMPLATES[p.form] || TEMPLATES[v && v.type === 'Excavator' ? 'excavator' : 'heavy'];
     const formDef = F.byKey(p.form) || F.forType(v && v.type) || { title: 'Pre Start Checklist' };
     const [lib, bytes] = await Promise.all([loadPdfLib(), loadTemplate(tpl.pdf)]);
     const { rgb, StandardFonts, LineCapStyle } = lib;
@@ -404,19 +453,31 @@ AD.prestartAdmin = (function () {
       if (list.length || over) extras.push({ title: `${it.n}. ${it.label || ''}: ${res || '-'}`, note: it.note, photos: list, red: res === 'Damaged' });
     }
 
-    // Other comments, their photos, sign off
+    // Other comments (on the excavator form: faults and defects), their photos, the fault questions, sign off
     const last = pages[tpl.comments[0]];
+    const commentsTitle = tpl.commentsTitle || 'Other comments';
     if (p.comments) {
       const lines = wrapText(font, 8.5, p.comments, VAL_W);
       const max = Math.floor((tpl.comments[1] - tpl.comments[2] - 6) / 10);
       const shown = lines.length > max ? lines.slice(0, max) : lines;
       if (lines.length > max) shown[max - 1] = cutLine(shown[max - 1], 8.5, VAL_W);
       shown.forEach((l, i) => last.drawText(l, { x: VAL_X, y: tpl.comments[1] - 12 - i * 10, size: 8.5, font, color: INKC }));
-      if (lines.length > max || (photos.comments || []).length) extras.push({ title: 'Other comments', note: p.comments, photos: photos.comments || [] });
+      if (lines.length > max || (photos.comments || []).length) extras.push({ title: commentsTitle, note: p.comments, photos: photos.comments || [] });
     } else if ((photos.comments || []).length) {
-      extras.push({ title: 'Other comments', note: '', photos: photos.comments });
+      extras.push({ title: commentsTitle, note: '', photos: photos.comments });
     }
     await thumbs(last, tpl.commentPhoto[1], photos.comments);
+    if (tpl.faults) {
+      const fz = tpl.faults;
+      if (r.faultReportedTo) {
+        text(pages[fz.reportedTo[0]], oneLine(r.faultReportedTo, 9.5, VAL_W), VAL_X, fz.reportedTo[1]);
+        text(pages[fz.date[0]], T.fmtKey(p.checkDate), VAL_X, fz.date[1]);      // reported on the day: it's on the pre start
+      }
+      if (r.faultPosition) text(pages[fz.position[0]], oneLine(r.faultPosition, 9.5, VAL_W), VAL_X, fz.position[1]);
+      [['faultHazard', fz.hazard], ['faultRepair', fz.repair]].forEach(([k, at]) => {
+        if (BOX[r[k]] && (r[k] === 'Yes' || r[k] === 'No')) tick(pages[at[0]], BOX[r[k]], at[1], r[k] === 'Yes' ? REDC : INKC);
+      });
+    }
     if (p.signature) await drawFit(pages[tpl.signOff[0]], p.signature, VAL_X, tpl.signOff[1] - 26.8 + 4, 300, 54);
 
     // Extra pages: full-size photos and long notes

@@ -1357,15 +1357,19 @@ AD.views.vehicle = (function () {
     help: 'rego, next service and standpipe meter number'
   };
   const PRESTART = {
+    // Version 2 of the form, with the JR Safety daily plant inspection checks.
     Excavator: {
       title: 'Excavator Pre Start Checklist',
-      pdf: 'assets/forms/excavator-pre-start-checklist.pdf',
+      pdf: 'assets/forms/excavator-pre-start-checklist-2.pdf',
       fields: [
         [501.4, (v) => v.id],                                                                                     // Plant Number
-        [446.5, (v) => [v.make, String(v.model || '').split(' — ')[0], v.capacity ? `(${v.capacity})` : ''].filter(Boolean).join(' ')],  // Make / Model
-        [391.5, nextHours]                                                                                        // Next Service Due at how many hours?
+        [473.9, (v) => [v.type, v.capacity ? `(${v.capacity})` : ''].filter(Boolean).join(' ')],                  // Plant Description
+        [446.5, (v) => [v.make, String(v.model || '').split(' — ')[0]].filter(Boolean).join(' ')],                // Make & Model
+        [419.0, (v) => v.vin],                                                                                    // Serial No (the VIN field)
+        [391.5, (v) => (v.rego && v.rego !== v.id ? v.rego : '')],                                                // Registration
+        [336.4, nextHours]                                                                                        // Next Service Due at how many hours?
       ],
-      help: 'plant number, make and model and next service hours'
+      help: 'plant number, description, make and model, serial number, registration and next service hours'
     },
     'Vac truck': HEAVY_PRESTART,
     'Tipper truck': HEAVY_PRESTART

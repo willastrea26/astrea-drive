@@ -3532,6 +3532,7 @@ body.public-mode { background: var(--paper-2); }
 .ps-sec { background: var(--paper); border: 1px solid var(--rule); border-radius: var(--r-lg); padding: 16px; margin: 0 0 14px; }
 .ps-sec h2 { font-size: 18px; font-weight: 700; margin: 0 0 12px; color: var(--ink); }
 .ps-hint { font-size: 14.5px; color: var(--muted); margin: -4px 0 12px; }
+[data-fault-more] > .ps-hint:first-child { margin-top: 16px; }
 
 .ps-field { display: block; margin: 0 0 12px; }
 .ps-field > span:first-child { display: block; font-size: 14.5px; font-weight: 600; color: var(--ink-2); margin-bottom: 5px; }

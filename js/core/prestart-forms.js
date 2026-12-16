@@ -1,13 +1,18 @@
 /*
  * Pre start forms: what the operator fills in on the phone, per machine type.
- * The wording follows the paper forms in assets/forms (the Formitize Heavy
- * Vehicle Pre Start, and the excavator version made from it). Light vehicles
- * don't do pre starts.
+ * The wording follows the paper forms in assets/forms: the Formitize Heavy
+ * Vehicle Pre Start, and the excavator form in the same layout with the
+ * checks from the JR Safety "Daily Plant Inspection Check List". Light
+ * vehicles don't do pre starts.
  *
  * Each check has a short title (shown large, used for the defect it raises)
  * and the detail from the paper form. `n` keeps the paper form's numbering,
  * so a check hidden for some machines (the lance on a tipper) leaves a gap
- * rather than renumbering everything after it.
+ * rather than renumbering everything after it. `na` adds a third answer for
+ * checks that may not apply.
+ *
+ * `version` goes up when a form's checks change. It's saved with each pre
+ * start, so an old one is still printed on the paper form it was done on.
  */
 window.AD = window.AD || {};
 
@@ -20,16 +25,24 @@ AD.prestartForms = (function () {
   ];
   const UNFIT_COUNT = 4;
 
+  // Version 1 (to 16 Dec 2026) had Astrea's own 14 excavator checks; version 2
+  // has the JR Safety daily plant inspection checks.
   const excavator = {
     key: 'excavator',
+    version: 2,
     title: 'Excavator Pre Start Checklist',
     label: 'Excavator pre start',
+    locationLabel: 'Job site',
     readings: [
       { key: 'hours', label: 'Hour meter reading', unit: 'hrs', required: true }
     ],
+    // `remember`: kept on the phone for next time; `initial`: the first-time answer.
     extras: [
-      { key: 'attachments', label: 'Attachments fitted', placeholder: 'Bucket, hammer, auger…' }
+      { key: 'company', label: 'Company name', placeholder: 'The company you work for', initial: 'Astrea', remember: true },
+      { key: 'workingFor', label: 'Working for', placeholder: 'Client or head contractor', optional: true }
     ],
+    // The fault questions from the JR form: asked once a fault is reported.
+    faults: true,
     fit: fitIntro.concat([
       { q: 'Are you taking prescription drugs that may interfere with your ability to operate the excavator?', bad: 'Yes' },
       { q: 'Do you have an existing medical condition that may interfere with your ability to operate the excavator?', bad: 'Yes' },
@@ -37,22 +50,24 @@ AD.prestartForms = (function () {
       { q: 'Are you trained and authorised to operate this excavator?', bad: 'No' }
     ]),
     items: [
-      { n: '1', title: 'Walk around', detail: 'Cab, body and counterweight free of damage, no oil, fuel or hydraulic leaks, warning decals legible' },
-      { n: '2', title: 'Visibility', detail: 'Windscreen, wipers, washer, mirrors, windows, camera (if fitted)' },
-      { n: '3', title: 'Cabin access/egress', detail: 'Steps, handrails, seating, seatbelt, loose objects, control levers, safety lock lever' },
-      { n: '4', title: 'Tracks and undercarriage', detail: 'Track condition and tension, rollers, idlers, sprockets, free of debris' },
-      { n: '5', title: 'Guards', detail: 'In place, secure, warning signs - lights, alarms' },
-      { n: '6', title: 'Hydraulics', detail: 'Rams, hoses, leaks, wear' },
-      { n: '7', title: 'Boom, arm, pins, bushes, pivots', detail: 'Excessive wear, cracks, damage, greased' },
-      { n: '8', title: 'Bucket and attachments', detail: 'Secure, teeth and cutting edge serviceable' },
-      { n: '9', title: 'Quick hitch', detail: 'Locked, safety pin fitted, quick hitch alarm working' },
-      { n: '10', title: 'Engine oil, coolant, hydraulic oil and fuel levels', detail: '' },
-      { n: '11', title: 'Operational checks', detail: 'Engine starts, gauges and warning lights, horn, travel alarm, slew and travel, boom, arm and bucket operate smoothly' },
-      { n: '12', title: 'Miscellaneous', detail: 'Electrical, fire extinguisher, communications, first aid kit' },
-      { n: '13', title: 'Flashing beacon and lights', detail: '' },
-      { n: '14', title: 'Lifting declaration', detail: 'Only if lifting today. I confirm the excavator is set up for lifting: load chart in the cab, lifting point marked with its working load limit, hose burst valves fitted and overload warning device working',
+      { n: '1', title: 'Cabin', detail: 'Access, egress, seating, seatbelts, loose objects, controls, ROPS or FOPS' },
+      { n: '2', title: 'Visibility', detail: 'Windscreen, windows, wipers, washers, mirrors' },
+      { n: '3', title: 'Electrical system', detail: 'Lights, amber beacon, horn, reverse/travel alarm' },
+      { n: '4', title: 'Hydraulics', detail: 'Rams, hoses, leaks, wear' },
+      { n: '5', title: 'Leaks', detail: 'Engine, transmission, final drives, cooling systems' },
+      { n: '6', title: 'Brakes', detail: 'Emergency and service' },
+      { n: '7', title: 'Neutral start', detail: '' },
+      { n: '8', title: 'Compulsory signs, reflective tape, reflectors', detail: '' },
+      { n: '9', title: 'Air con and fire extinguisher', detail: '' },
+      { n: '10', title: 'Panels, guards and chassis', detail: 'Damage to panels/guards, cracks to chassis/frame/body' },
+      { n: '11', title: 'Wheels, tyres, tracks', detail: 'Wear, tension, pressure' },
+      { n: '12', title: 'Hitch (safety pin)', detail: 'Wear' },
+      { n: '13', title: 'Articulated joint/linkage', detail: '' },
+      { n: '14', title: 'Environmental spill kit', detail: '' },
+      { n: '15', title: 'Plant security', detail: '' },
+      { n: '16', title: 'Lifting declaration', detail: 'Only if lifting today. I confirm the excavator is set up for lifting: load chart in the cab, lifting point marked with its working load limit, hose burst valves fitted and overload warning device working',
         declaration: true, na: 'N/A - not lifting' }
-    ]
+    ].map((it) => Object.assign({ na: 'N/A' }, it))
   };
 
   const heavy = {

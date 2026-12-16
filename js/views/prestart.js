@@ -27,6 +27,7 @@ AD.views.prestart = (function () {
   const MAX_PHOTOS_PER_CHECK = 3;
   const MAX_PAYLOAD_CHARS = 9e6;        // ~6 MB of photos; well past a normal pre start
   const NAME_KEY = 'ad-prestart-name';
+  const EXTRA_PREFIX = 'ad-prestart-x:';  // + an extra's key, for the ones the form remembers (company)
   const DRAFT_PREFIX = 'ad-prestart-draft:';
   const draftKey = (id) => `${DRAFT_PREFIX}${id}`;
   function dropOldDrafts() {
@@ -41,7 +42,14 @@ AD.views.prestart = (function () {
       }
     } catch (e) { /* storage unavailable */ }
   }
-  const savedName = () => { try { return localStorage.getItem(NAME_KEY) || ''; } catch (e) { return ''; } };
+  const saved = (k) => { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } };
+  const savedName = () => saved(NAME_KEY);
+  // Which form (and which version of it) a draft was made on: a draft made on
+  // an older version of the checks isn't carried over, as its numbers mean
+  // different checks now.
+  const formId = (form) => `${form.key}:${form.version || 1}`;
+  // A reported fault (the excavator form's fault questions): a Damaged check, or anything written in the faults box.
+  const hasFault = (form, A) => form.items.some((it) => (A.items[it.n] || {}).result === 'Damaged') || !!String(A.comments || '').trim();
 
   let session = 0;                      // guards async loads against a newer render
 
@@ -192,9 +200,18 @@ AD.views.prestart = (function () {
   function drawForm(el, v, form, key) {
     const today = T.todayKey();
     let draft = null;
-    try { const d = JSON.parse(localStorage.getItem(draftKey(v.id)) || 'null'); if (d && d.date === today) draft = d.answers; } catch (e) { /* no draft */ }
-    const A = Object.assign({ location: '', otherOperators: '', readings: {}, extras: {}, fit: {}, items: {}, comments: '', operatorName: '' }, draft || {});
+    try {
+      const d = JSON.parse(localStorage.getItem(draftKey(v.id)) || 'null');
+      if (d && d.date === today && (d.form || `${form.key}:1`) === formId(form)) draft = d.answers;
+    } catch (e) { /* no draft */ }
+    const A = Object.assign({ location: '', otherOperators: '', readings: {}, extras: {}, fit: {}, items: {}, faults: {}, comments: '', operatorName: '' }, draft || {});
     if (!A.operatorName) A.operatorName = savedName();
+    if (!A.faults) A.faults = {};
+    form.extras.forEach((x) => {
+      if (A.extras[x.key] == null || A.extras[x.key] === '') A.extras[x.key] = (x.remember && saved(EXTRA_PREFIX + x.key)) || x.initial || '';
+    });
+    const locLabel = form.locationLabel || 'Location';
+    const hasNA = form.items.some((it) => it.na === 'N/A');
 
     const model = String(v.model || '').split(' — ')[0];
     const facts = [
@@ -223,11 +240,11 @@ AD.views.prestart = (function () {
 
       <section class="ps-sec"><h2>Details</h2>
         <label class="ps-field" data-need="operatorName"><span>Your name</span><input name="operatorName" value="${val(A.operatorName)}" autocomplete="name" maxlength="80"></label>
-        <label class="ps-field" data-need="location"><span>Location</span><input name="location" value="${val(A.location)}" placeholder="Site or address" maxlength="200"></label>
+        <label class="ps-field" data-need="location"><span>${esc(locLabel)}</span><input name="location" value="${val(A.location)}" placeholder="Site or address" maxlength="200"></label>
         <label class="ps-field"><span>Additional operator(s) <em>if any</em></span><input name="otherOperators" value="${val(A.otherOperators)}" placeholder="Name/s" maxlength="200"></label>
+        ${form.extras.map((x) => `<label class="ps-field"><span>${esc(x.label)}${x.optional ? ' <em>optional</em>' : ''}</span><input name="x-${x.key}" value="${val(A.extras[x.key])}" placeholder="${esc(x.placeholder || '')}" maxlength="200"></label>`).join('')}
         ${form.readings.map((r) => `<label class="ps-field" data-need="${r.required ? 'r-' + r.key : ''}"><span>${esc(r.label)}${r.required ? '' : ' <em>optional</em>'}</span>
           <span class="ps-unit"><input name="r-${r.key}" inputmode="decimal" value="${val(A.readings[r.key])}">${r.unit ? `<i>${esc(r.unit)}</i>` : ''}</span></label>`).join('')}
-        ${form.extras.map((x) => `<label class="ps-field"><span>${esc(x.label)}</span><input name="x-${x.key}" value="${val(A.extras[x.key])}" placeholder="${esc(x.placeholder || '')}" maxlength="200"></label>`).join('')}
       </section>
 
       <section class="ps-sec"><h2>Fit for duty</h2>
@@ -236,7 +253,7 @@ AD.views.prestart = (function () {
       </section>
 
       <section class="ps-sec"><h2>Checks</h2>
-        <p class="ps-hint">Tap <b>Check</b> if it's OK. Tap <b>Damaged</b> to say what's wrong and add a photo; a defect is raised for the workshop.</p>
+        <p class="ps-hint">Tap <b>Check</b> if it's OK${hasNA ? `, or <b>N/A</b> if it doesn't apply to ${esc(v.id)}` : ''}. Tap <b>Damaged</b> to say what's wrong and add a photo; a defect is raised for the workshop.</p>
         ${form.items.map((it) => {
           const a = A.items[it.n] || {};
           const opts = ['Check', 'Damaged'].concat(it.na ? [it.na] : []);
@@ -252,10 +269,21 @@ AD.views.prestart = (function () {
         }).join('')}
       </section>
 
-      <section class="ps-sec"><h2>Other comments</h2>
+      ${form.faults ? `<section class="ps-sec"><h2>Faults and defects</h2>
+        <label class="ps-field"><span>Details of any other fault or defect, and action taken <em>optional</em></span><textarea rows="3" name="comments" maxlength="4000">${val(A.comments)}</textarea></label>
+        <div data-comment-photos></div>
+        <div data-fault-more ${hasFault(form, A) ? '' : 'hidden'}>
+          <p class="ps-hint">You've reported a fault. Answer these too.</p>
+          ${[['faultHazard', 'Does the fault constitute a safety hazard?'], ['faultRepair', 'Does the machine require immediate repair?']].map(([k, q]) =>
+            `<div class="ps-q" data-fq="${k}"><p>${esc(q)}</p>${seg('data-fans', ['Yes', 'No'], A.faults[k])}</div>`).join('')}
+          <div class="ps-note ps-note-bad" data-park hidden><b>Park the machine.</b> Contact the hirer or supervisor and the plant operator. Don't use ${esc(v.id)} until the supervisor or plant operator gives clearance.</div>
+          <label class="ps-field"><span>Fault reported to <em>if you've told someone</em></span><input name="f-faultReportedTo" value="${val(A.faults.faultReportedTo)}" placeholder="Name" maxlength="80"></label>
+          <label class="ps-field"><span>Their position <em>optional</em></span><input name="f-faultPosition" value="${val(A.faults.faultPosition)}" placeholder="e.g. Site supervisor" maxlength="80"></label>
+        </div>
+      </section>` : `<section class="ps-sec"><h2>Other comments</h2>
         <label class="ps-field"><span>Any other fault or defect found during the checks or the work <em>optional</em></span><textarea rows="3" name="comments" maxlength="4000">${val(A.comments)}</textarea></label>
         <div data-comment-photos></div>
-      </section>
+      </section>`}
 
       <section class="ps-sec"><h2>Sign off</h2>
         <p class="ps-hint">If 2 operators, both sign in the box.</p>
@@ -294,7 +322,7 @@ AD.views.prestart = (function () {
     const saveDraft = () => {
       clearTimeout(saveTimer);
       saveTimer = setTimeout(() => {
-        try { localStorage.setItem(draftKey(v.id), JSON.stringify({ date: today, answers: A })); } catch (e) { /* storage full: carry on */ }
+        try { localStorage.setItem(draftKey(v.id), JSON.stringify({ date: today, form: formId(form), answers: A })); } catch (e) { /* storage full: carry on */ }
       }, 300);
     };
 
@@ -321,6 +349,24 @@ AD.views.prestart = (function () {
       });
     });
 
+    // --- faults (the excavator form's fault questions, once a fault is reported)
+    const faultMore = formEl.querySelector('[data-fault-more]');
+    const parkIt = () => A.faults.faultHazard === 'Yes' || A.faults.faultRepair === 'Yes';
+    function showFaults() {
+      if (!faultMore) return;
+      faultMore.hidden = !hasFault(form, A);
+      formEl.querySelector('[data-park]').hidden = faultMore.hidden || !parkIt();
+    }
+    if (faultMore) faultMore.querySelectorAll('[data-fq]').forEach((q) => {
+      const k = q.dataset.fq;
+      q.querySelectorAll('[data-fans]').forEach((b) => b.onclick = () => {
+        A.faults[k] = b.dataset.fans;
+        q.querySelectorAll('[data-fans]').forEach((x) => { x.classList.toggle('on', x === b); x.setAttribute('aria-pressed', String(x === b)); });
+        q.classList.remove('ps-missing');
+        showFaults(); saveDraft();
+      });
+    });
+
     // --- checks
     formEl.querySelectorAll('.ps-item').forEach((card) => {
       const n = card.dataset.n;
@@ -335,7 +381,7 @@ AD.views.prestart = (function () {
         dmg.hidden = r !== 'Damaged';
         if (r === 'Damaged') { ensurePicker(n); const t = dmg.querySelector('textarea'); if (!t.value) setTimeout(() => t.focus(), 50); }
         if (decl) decl.hidden = r !== 'Check';
-        progress(); saveDraft();
+        progress(); showFaults(); saveDraft();
       });
       card.classList.toggle('ps-item-bad', (A.items[n] || {}).result === 'Damaged');
       const note = card.querySelector('[data-note]');
@@ -348,8 +394,10 @@ AD.views.prestart = (function () {
         const k = inp.name;
         if (k.startsWith('r-')) A.readings[k.slice(2)] = inp.value;
         else if (k.startsWith('x-')) A.extras[k.slice(2)] = inp.value;
+        else if (k.startsWith('f-')) A.faults[k.slice(2)] = inp.value;
         else A[k] = inp.value;
         clearMissing(inp);
+        if (k === 'comments') showFaults();
         saveDraft();
       });
     });
@@ -358,7 +406,7 @@ AD.views.prestart = (function () {
       const done = form.items.filter((it) => A.items[it.n] && A.items[it.n].result).length;
       formEl.querySelector('[data-progress]').textContent = `${done} of ${form.items.length} checks done`;
     }
-    showFit(); progress();
+    showFit(); progress(); showFaults();
 
     // --- submit
     const num = (s) => { const t = String(s == null ? '' : s).replace(/[,\s]/g, ''); return t === '' ? null : Number(t); };
@@ -367,7 +415,7 @@ AD.views.prestart = (function () {
       const need = (node, msg) => { if (node) node.classList.add('ps-missing'); miss.push([node, msg]); };
       formEl.querySelectorAll('.ps-missing').forEach((x) => x.classList.remove('ps-missing'));
       if (!String(A.operatorName || '').trim()) need(formEl.querySelector('[data-need="operatorName"]'), 'Enter your name.');
-      if (!String(A.location || '').trim()) need(formEl.querySelector('[data-need="location"]'), 'Enter the location.');
+      if (!String(A.location || '').trim()) need(formEl.querySelector('[data-need="location"]'), `Enter the ${locLabel.toLowerCase()}.`);
       form.readings.forEach((r) => {
         const x = num(A.readings[r.key]);
         const node = formEl.querySelector(`[name="r-${r.key}"]`).closest('.ps-field');
@@ -377,12 +425,16 @@ AD.views.prestart = (function () {
       const fitGap = form.fit.findIndex((f, i) => !A.fit[i]);
       if (fitGap >= 0) form.fit.forEach((f, i) => { if (!A.fit[i]) need(formEl.querySelector(`[data-fit="${i}"]`), i === fitGap ? 'Answer every fit for duty question.' : null); });
       const open = form.items.filter((it) => !(A.items[it.n] && A.items[it.n].result));
-      open.forEach((it, i) => need(formEl.querySelector(`.ps-item[data-n="${it.n}"]`), i ? null : `Tap Check or Damaged for ${open.map((x) => x.n).join(', ')}.`));
+      open.forEach((it, i) => need(formEl.querySelector(`.ps-item[data-n="${it.n}"]`), i ? null : `Tap Check${hasNA ? ', Damaged or N/A' : ' or Damaged'} for ${open.map((x) => x.n).join(', ')}.`));
       form.items.forEach((it) => {
         const a = A.items[it.n] || {};
         if (a.result === 'Damaged' && !String(a.note || '').trim()) need(formEl.querySelector(`.ps-item[data-n="${it.n}"] [data-note]`).closest('.ps-field'), `Say what's wrong with ${it.n}. ${it.title}.`);
       });
       if (declItem && (A.items[declItem.n] || {}).result === 'Check' && declSig.isEmpty()) need(formEl.querySelector('[data-decl-sig]').closest('.ps-decl'), `Sign the ${declItem.title.toLowerCase()}.`);
+      if (faultMore && hasFault(form, A)) {
+        const gaps = ['faultHazard', 'faultRepair'].filter((k) => !A.faults[k]);
+        gaps.forEach((k, i) => need(formEl.querySelector(`[data-fq="${k}"]`), i ? null : 'Answer the fault questions: is it a safety hazard, and does it need immediate repair?'));
+      }
       if (sig.isEmpty()) need(formEl.querySelector('[data-sig]'), 'Sign off at the bottom.');
       return miss;
     }
@@ -416,7 +468,12 @@ AD.views.prestart = (function () {
           v.type === 'Vac truck' && v.standpipes ? { standpipeMeter: v.standpipes } : {},
           // What the operator was shown, for the paper form's "next service due" rows.
           Number(v.nextServiceHours) > 0 ? { nextServiceHours: Number(v.nextServiceHours) } : {},
-          v.type !== 'Excavator' && Number(v.nextServiceKm) > 0 ? { nextServiceKm: Number(v.nextServiceKm) } : {}
+          v.type !== 'Excavator' && Number(v.nextServiceKm) > 0 ? { nextServiceKm: Number(v.nextServiceKm) } : {},
+          // Which version of the checks this was done on, so it's printed on the right paper form.
+          form.version ? { formVersion: form.version } : {},
+          faultMore && hasFault(form, A)
+            ? Object.fromEntries(['faultHazard', 'faultRepair', 'faultReportedTo', 'faultPosition'].map((k) => [k, String(A.faults[k] || '').trim()]).filter(([, x]) => x))
+            : {}
         ),
         fit: form.fit.map((f, i) => ({ q: f.q, answer: A.fit[i] })),
         items: form.items.map((it) => {
@@ -449,7 +506,11 @@ AD.views.prestart = (function () {
         errBox.scrollIntoView({ behavior: 'smooth', block: 'center' });
         return;
       }
-      try { localStorage.removeItem(draftKey(v.id)); localStorage.setItem(NAME_KEY, row.operatorName); } catch (e) { /* ignore */ }
+      try {
+        localStorage.removeItem(draftKey(v.id));
+        localStorage.setItem(NAME_KEY, row.operatorName);
+        form.extras.forEach((x) => { if (x.remember && row.readings[x.key]) localStorage.setItem(EXTRA_PREFIX + x.key, row.readings[x.key]); });
+      } catch (e) { /* ignore */ }
       if (!isPublic() && AD.store.load) AD.store.load().catch(() => {});
       drawDone(el, v, row, key);
     };
@@ -458,13 +519,15 @@ AD.views.prestart = (function () {
   function drawDone(el, v, row, key) {
     const damaged = row.items.filter((it) => it.result === 'Damaged');
     const unfit = row.fit.slice(0, F.UNFIT_COUNT).some((f) => f.answer === 'Yes');
+    const park = row.readings.faultHazard === 'Yes' || row.readings.faultRepair === 'Yes';
     el.innerHTML = `<div class="ps ps-done">
-      <div class="ps-done-ico ${unfit || damaged.length ? 'warn' : ''}">${unfit || damaged.length ? I.alert : I.check}</div>
+      <div class="ps-done-ico ${unfit || park || damaged.length ? 'warn' : ''}">${unfit || park || damaged.length ? I.alert : I.check}</div>
       <h1>Pre start sent</h1>
       <p class="ps-sub">${esc(v.id)} · ${esc(row.operatorName)} · ${esc(T.fmtDateTime(Date.now()))}</p>
       ${unfit ? `<div class="ps-note ps-note-bad"><b>Don't operate ${esc(v.id)}.</b> You're unfit for duty: contact management now.</div>` : ''}
+      ${park ? `<div class="ps-note ps-note-bad"><b>Park ${esc(v.id)}.</b> Contact the hirer or supervisor and the plant operator. Don't use it until the supervisor or plant operator gives clearance.</div>` : ''}
       ${damaged.length ? `<div class="ps-note ps-note-warn">${damaged.length === 1 ? '1 item' : `${damaged.length} items`} marked damaged (${esc(damaged.map((it) => `${it.n}. ${it.label}`).join(', '))}). ${damaged.length === 1 ? 'A defect has' : 'Defects have'} been raised on ${esc(v.id)} for the workshop.</div>` : ''}
-      ${!unfit && !damaged.length ? '<p class="ps-done-ok">All checks OK. The office has it.</p>' : ''}
+      ${!unfit && !park && !damaged.length ? '<p class="ps-done-ok">All checks OK. The office has it.</p>' : ''}
       ${isPublic()
         ? `<button type="button" class="btn btn-secondary ps-block" data-again>Another pre start on ${esc(v.id)}</button>`
         : `<a class="btn btn-secondary ps-block" href="#/prestart">Do another pre start</a>
