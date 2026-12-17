@@ -3533,6 +3533,15 @@ body.public-mode { background: var(--paper-2); }
 .ps-sec h2 { font-size: 18px; font-weight: 700; margin: 0 0 12px; color: var(--ink); }
 .ps-hint { font-size: 14.5px; color: var(--muted); margin: -4px 0 12px; }
 [data-fault-more] > .ps-hint:first-child { margin-top: 16px; }
+/* The excavator's paper form (JR sheet) on the phone: its key to the marks, the check
+   list's heading, and the footnote under the fault report. */
+.ps-key { list-style: none; margin: 0 0 14px; padding: 0; display: grid; gap: 5px; font-size: 14.5px; color: var(--ink-2); }
+.ps-key li { display: flex; gap: 8px; align-items: baseline; }
+.ps-key b { flex: none; min-width: 30px; font-weight: 700; color: var(--ink); }
+.ps-key b.ok { color: var(--green); }
+.ps-key b.bad { color: var(--red); }
+.ps-cap { margin: 0; padding-bottom: 10px; font-size: 12.5px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
+.ps-foot { margin: -2px 4px 14px; }
 
 .ps-field { display: block; margin: 0 0 12px; }
 .ps-field > span:first-child { display: block; font-size: 14.5px; font-weight: 600; color: var(--ink-2); margin-bottom: 5px; }

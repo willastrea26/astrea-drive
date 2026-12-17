@@ -213,51 +213,50 @@ AD.views.prestart = (function () {
     const locLabel = form.locationLabel || 'Location';
     const hasNA = form.items.some((it) => it.na === 'N/A');
 
+    // The paper form's own wording and order, when the form has it (the excavator's JR sheet):
+    // details, the check list, the operator's name and initial, then the fault report.
+    const S = form.sheet || null;
     const model = String(v.model || '').split(' — ')[0];
-    const facts = [
+    const facts = (S ? [
+      // The sheet's plant details (its serial number is filled in on the PDF)
+      ['Plant description', [v.type, v.capacity ? `(${v.capacity})` : ''].filter(Boolean).join(' ')],
+      ['Make & model', [v.make, model].filter(Boolean).join(' ')],
+      v.rego && v.rego !== v.id ? ['Registration', v.rego] : null,
+      v.hired ? ['Hired', v.hireCompany || 'Yes'] : null
+    ] : [
       v.type !== 'Excavator' && v.rego && v.rego !== v.id ? ['Rego', v.rego] : null,
       Number(v.nextServiceHours) > 0 ? ['Next service', `${fmtNum(v.nextServiceHours)} hrs`] : null,
       v.type !== 'Excavator' && Number(v.nextServiceKm) > 0 ? ['Next service', `${fmtNum(v.nextServiceKm)} km`] : null,
       v.type === 'Vac truck' && v.standpipes ? ['Standpipe', v.standpipes] : null,
       v.hired ? ['Hired', v.hireCompany || 'Yes'] : null
-    ].filter(Boolean);
+    ]).filter((f) => f && f[1]);
     const last = v.lastPrestart && v.lastPrestart.submittedAt && T.dateKey(v.lastPrestart.submittedAt) === today ? v.lastPrestart : null;
     const val = (x) => (x == null ? '' : esc(x));
-    const seg = (attr, opts, cur) => `<div class="ps-seg${opts.length > 2 ? ' ps-seg-3' : ''}" role="group">${opts.map((o) =>
-      `<button type="button" ${attr}="${esc(o)}" class="${cur === o ? 'on' : ''}" aria-pressed="${cur === o}">${esc(o)}</button>`).join('')}</div>`;
+    // Buttons for one answer: each option is a value, or [value, what the button says].
+    const seg = (attr, opts, cur) => `<div class="ps-seg${opts.length > 2 ? ' ps-seg-3' : ''}" role="group">${opts.map((o) => {
+      const [value, text] = Array.isArray(o) ? o : [o, o];
+      return `<button type="button" ${attr}="${esc(value)}" class="${cur === value ? 'on' : ''}" aria-pressed="${cur === value}">${esc(text)}</button>`;
+    }).join('')}</div>`;
 
-    el.innerHTML = `<form class="ps" novalidate autocomplete="off">
-      <header class="ps-head">
-        <div class="ps-kicker">${esc(form.label)}</div>
-        <h1>${esc(v.id)}</h1>
-        <p class="ps-sub">${esc([v.make, model, v.capacity].filter(Boolean).join(' · '))}</p>
-        ${facts.length ? `<dl class="ps-facts">${facts.map(([k, x]) => `<div><dt>${esc(k)}</dt><dd>${esc(x)}</dd></div>`).join('')}</dl>` : ''}
-        <p class="ps-who">${I.calendar} ${esc(T.fmtKeyLong ? T.fmtKeyLong(today) : T.fmtKey(today))}</p>
-      </header>
-      ${last ? `<div class="ps-note">Already done today at ${esc(T.fmtTime(last.submittedAt))} by ${esc(last.operatorName || 'someone')}. You can still do another, e.g. for a second operator or shift.</div>` : ''}
-      ${draft ? `<div class="ps-note">Carrying on from where ${A.operatorName ? esc(A.operatorName) : 'someone'} left off on this phone. Photos and signatures need adding again.
-        <button type="button" class="ps-restart" data-restart>Start again</button></div>` : ''}
+    const nameField = `<label class="ps-field" data-need="operatorName"><span>${S ? "Operator's name" : 'Your name'}</span><input name="operatorName" value="${val(A.operatorName)}" autocomplete="name" maxlength="80"></label>`;
+    const othersField = `<label class="ps-field"><span>${S ? 'Other operators' : 'Additional operator(s)'} <em>if any</em></span><input name="otherOperators" value="${val(A.otherOperators)}" placeholder="Name/s" maxlength="200"></label>`;
+    const locationField = `<label class="ps-field" data-need="location"><span>${esc(locLabel)}</span><input name="location" value="${val(A.location)}" placeholder="Site or address" maxlength="200"></label>`;
+    const extraFields = form.extras.map((x) => `<label class="ps-field"><span>${esc(x.label)}${x.optional ? ' <em>optional</em>' : ''}</span><input name="x-${x.key}" value="${val(A.extras[x.key])}" placeholder="${esc(x.placeholder || '')}" maxlength="200"></label>`).join('');
+    const readingFields = form.readings.map((r) => `<label class="ps-field" data-need="${r.required ? 'r-' + r.key : ''}"><span>${esc(r.label)}${r.required ? '' : ' <em>optional</em>'}</span>
+          <span class="ps-unit"><input name="r-${r.key}" inputmode="decimal" value="${val(A.readings[r.key])}">${r.unit ? `<i>${esc(r.unit)}</i>` : ''}</span></label>`).join('');
+    const details = `<section class="ps-sec"><h2>Details</h2>
+        ${S ? extraFields + locationField + readingFields : nameField + locationField + othersField + extraFields + readingFields}
+      </section>`;
 
-      <section class="ps-sec"><h2>Details</h2>
-        <label class="ps-field" data-need="operatorName"><span>Your name</span><input name="operatorName" value="${val(A.operatorName)}" autocomplete="name" maxlength="80"></label>
-        <label class="ps-field" data-need="location"><span>${esc(locLabel)}</span><input name="location" value="${val(A.location)}" placeholder="Site or address" maxlength="200"></label>
-        <label class="ps-field"><span>Additional operator(s) <em>if any</em></span><input name="otherOperators" value="${val(A.otherOperators)}" placeholder="Name/s" maxlength="200"></label>
-        ${form.extras.map((x) => `<label class="ps-field"><span>${esc(x.label)}${x.optional ? ' <em>optional</em>' : ''}</span><input name="x-${x.key}" value="${val(A.extras[x.key])}" placeholder="${esc(x.placeholder || '')}" maxlength="200"></label>`).join('')}
-        ${form.readings.map((r) => `<label class="ps-field" data-need="${r.required ? 'r-' + r.key : ''}"><span>${esc(r.label)}${r.required ? '' : ' <em>optional</em>'}</span>
-          <span class="ps-unit"><input name="r-${r.key}" inputmode="decimal" value="${val(A.readings[r.key])}">${r.unit ? `<i>${esc(r.unit)}</i>` : ''}</span></label>`).join('')}
-      </section>
-
-      ${form.fit.length ? `<section class="ps-sec"><h2>Fit for duty</h2>
+    const fit = form.fit.length ? `<section class="ps-sec"><h2>Fit for duty</h2>
         ${form.fit.map((f, i) => `<div class="ps-q" data-fit="${i}"><p>${esc(f.q)}</p>${seg('data-ans', ['Yes', 'No'], A.fit[i])}<p class="ps-warn" hidden></p></div>`).join('')}
         <div class="ps-note ps-note-bad" data-unfit hidden><b>Don't operate ${esc(v.id)}.</b> You've answered Yes to one of the first ${F.UNFIT_COUNT} questions: contact management now to tell them you're unfit for duty. You can still send this pre start so it's recorded.</div>
-      </section>` : ''}
+      </section>` : '';
 
-      <section class="ps-sec"><h2>Checks</h2>
-        <p class="ps-hint">Tap <b>Check</b> if it's OK${hasNA ? `, or <b>N/A</b> if it doesn't apply to ${esc(v.id)}` : ''}. Tap <b>Damaged</b> to say what's wrong and add a photo; a defect is raised for the workshop.</p>
-        ${form.items.map((it) => {
-          const a = A.items[it.n] || {};
-          const opts = ['Check', 'Damaged'].concat(it.na ? [it.na] : []);
-          return `<div class="ps-item" data-n="${esc(it.n)}">
+    const items = form.items.map((it) => {
+      const a = A.items[it.n] || {};
+      const opts = [['Check', S ? S.results.Check : 'Check'], ['Damaged', S ? S.results.Damaged : 'Damaged']].concat(it.na ? [it.na] : []);
+      return `<div class="ps-item" data-n="${esc(it.n)}">
             <div class="ps-item-head"><span class="ps-n">${esc(it.n)}</span><div><b>${esc(it.title)}</b>${it.detail ? `<span>${esc(it.detail)}</span>` : ''}</div></div>
             ${seg('data-res', opts, a.result)}
             <div class="ps-dmg" ${a.result === 'Damaged' ? '' : 'hidden'}>
@@ -266,29 +265,76 @@ AD.views.prestart = (function () {
             </div>
             ${it.declaration ? `<div class="ps-decl" ${a.result === 'Check' ? '' : 'hidden'}><span class="ps-decl-lbl">Sign the declaration</span><div data-decl-sig></div></div>` : ''}
           </div>`;
-        }).join('')}
-      </section>
+    }).join('');
+    const checks = S
+      ? `<section class="ps-sec"><h2>${esc(S.checks)}</h2>
+        <p class="ps-hint">${esc(S.intro)}</p>
+        <ul class="ps-key">${S.key.map(([mark, words]) => `<li><b class="${mark === '✓' ? 'ok' : mark === '✗' ? 'bad' : ''}">${esc(mark)}</b><span>${esc(words)}</span></li>`).join('')}</ul>
+        <p class="ps-cap">${esc(S.head)}</p>
+        ${items}
+      </section>`
+      : `<section class="ps-sec"><h2>Checks</h2>
+        <p class="ps-hint">Tap <b>Check</b> if it's OK${hasNA ? `, or <b>N/A</b> if it doesn't apply to ${esc(v.id)}` : ''}. Tap <b>Damaged</b> to say what's wrong and add a photo; a defect is raised for the workshop.</p>
+        ${items}
+      </section>`;
 
-      ${form.faults ? `<section class="ps-sec"><h2>Faults and defects</h2>
+    // Faults: the fault questions come up once a fault is reported (a check marked Damaged, or a comment).
+    const faultQ = (k, q) => `<div class="ps-q" data-fq="${k}"><p>${esc(q)}</p>${seg('data-fans', ['Yes', 'No'], A.faults[k])}</div>`;
+    const reportedTo = `<label class="ps-field"><span>Fault reported to <em>if you've told someone</em></span><input name="f-faultReportedTo" value="${val(A.faults.faultReportedTo)}" placeholder="Name" maxlength="80"></label>
+          <label class="ps-field"><span>${S ? 'Position' : 'Their position'} <em>optional</em></span><input name="f-faultPosition" value="${val(A.faults.faultPosition)}" placeholder="e.g. Site supervisor" maxlength="80"></label>`;
+    const faults = !form.faults
+      ? `<section class="ps-sec"><h2>Other comments</h2>
+        <label class="ps-field"><span>Any other fault or defect found during the checks or the work <em>optional</em></span><textarea rows="3" name="comments" maxlength="4000">${val(A.comments)}</textarea></label>
+        <div data-comment-photos></div>
+      </section>`
+      : S
+        ? `<section class="ps-sec"><h2>${esc(S.faults)}</h2>
+        <p class="ps-hint">Faults marked in the checks above are already included. Add anything else, and the action taken.</p>
+        <label class="ps-field"><textarea rows="3" name="comments" maxlength="4000" aria-label="${esc(S.faults)}" placeholder="Optional">${val(A.comments)}</textarea></label>
+        <div data-comment-photos></div>
+        <div data-fault-more ${hasFault(form, A) ? '' : 'hidden'}>
+          <p class="ps-hint">You've reported a fault. Fill in these too.</p>
+          ${reportedTo}
+          ${faultQ('faultHazard', S.hazard)}${faultQ('faultRepair', S.repair)}
+          <div class="ps-note" data-park><b>${esc(S.park[0])}</b> ${esc(S.park[1])}</div>
+        </div>
+      </section>
+      <p class="ps-hint ps-foot">${esc(S.foot)}</p>`
+        : `<section class="ps-sec"><h2>Faults and defects</h2>
         <label class="ps-field"><span>Details of any other fault or defect, and action taken <em>optional</em></span><textarea rows="3" name="comments" maxlength="4000">${val(A.comments)}</textarea></label>
         <div data-comment-photos></div>
         <div data-fault-more ${hasFault(form, A) ? '' : 'hidden'}>
           <p class="ps-hint">You've reported a fault. Answer these too.</p>
-          ${[['faultHazard', 'Does the fault constitute a safety hazard?'], ['faultRepair', 'Does the machine require immediate repair?']].map(([k, q]) =>
-            `<div class="ps-q" data-fq="${k}"><p>${esc(q)}</p>${seg('data-fans', ['Yes', 'No'], A.faults[k])}</div>`).join('')}
+          ${faultQ('faultHazard', 'Does the fault constitute a safety hazard?')}${faultQ('faultRepair', 'Does the machine require immediate repair?')}
           <div class="ps-note ps-note-bad" data-park hidden><b>Park the machine.</b> Contact the hirer or supervisor and the plant operator. Don't use ${esc(v.id)} until the supervisor or plant operator gives clearance.</div>
-          <label class="ps-field"><span>Fault reported to <em>if you've told someone</em></span><input name="f-faultReportedTo" value="${val(A.faults.faultReportedTo)}" placeholder="Name" maxlength="80"></label>
-          <label class="ps-field"><span>Their position <em>optional</em></span><input name="f-faultPosition" value="${val(A.faults.faultPosition)}" placeholder="e.g. Site supervisor" maxlength="80"></label>
+          ${reportedTo}
         </div>
-      </section>` : `<section class="ps-sec"><h2>Other comments</h2>
-        <label class="ps-field"><span>Any other fault or defect found during the checks or the work <em>optional</em></span><textarea rows="3" name="comments" maxlength="4000">${val(A.comments)}</textarea></label>
-        <div data-comment-photos></div>
-      </section>`}
+      </section>`;
 
-      <section class="ps-sec"><h2>Sign off</h2>
+    // Sign off: on the sheet, the operator's name and initial (before the fault report)
+    const signOff = S
+      ? `<section class="ps-sec"><h2>${esc(S.operators)}</h2>
+        ${nameField}${othersField}
+        <div class="ps-field"><span>Operator's initial <em>sign in the box; if 2 operators, both sign</em></span><div data-sig></div></div>
+      </section>`
+      : `<section class="ps-sec"><h2>Sign off</h2>
         <p class="ps-hint">If 2 operators, both sign in the box.</p>
         <div data-sig></div>
-      </section>
+      </section>`;
+
+    el.innerHTML = `<form class="ps" novalidate autocomplete="off">
+      <header class="ps-head">
+        <div class="ps-kicker">${esc(S ? form.title : form.label)}</div>
+        <h1>${esc(v.id)}</h1>
+        ${S ? '' : `<p class="ps-sub">${esc([v.make, model, v.capacity].filter(Boolean).join(' · '))}</p>`}
+        ${facts.length ? `<dl class="ps-facts">${facts.map(([k, x]) => `<div><dt>${esc(k)}</dt><dd>${esc(x)}</dd></div>`).join('')}</dl>` : ''}
+        <p class="ps-who">${I.calendar} ${esc(T.fmtKeyLong ? T.fmtKeyLong(today) : T.fmtKey(today))}</p>
+      </header>
+      ${last ? `<div class="ps-note">Already done today at ${esc(T.fmtTime(last.submittedAt))} by ${esc(last.operatorName || 'someone')}. You can still do another, e.g. for a second operator or shift.</div>` : ''}
+      ${draft ? `<div class="ps-note">Carrying on from where ${A.operatorName ? esc(A.operatorName) : 'someone'} left off on this phone. Photos and signatures need adding again.
+        <button type="button" class="ps-restart" data-restart>Start again</button></div>` : ''}
+
+      ${(S ? [details, checks, signOff, faults] : [details, fit, checks, faults, signOff]).join('\n')}
 
       <div class="ps-note ps-note-bad" data-error hidden></div>
       <button type="submit" class="btn btn-primary ps-submit">Send pre start</button>
@@ -356,7 +402,10 @@ AD.views.prestart = (function () {
     function showFaults() {
       if (!faultMore) return;
       faultMore.hidden = !hasFault(form, A);
-      formEl.querySelector('[data-park]').hidden = faultMore.hidden || !parkIt();
+      const park = formEl.querySelector('[data-park]');
+      // The sheet's "If YES to either, PARK MACHINE" is always there with the questions, red once it applies.
+      if (S) park.classList.toggle('ps-note-bad', parkIt());
+      else park.hidden = faultMore.hidden || !parkIt();
     }
     if (faultMore) faultMore.querySelectorAll('[data-fq]').forEach((q) => {
       const k = q.dataset.fq;
@@ -415,7 +464,7 @@ AD.views.prestart = (function () {
       const miss = [];
       const need = (node, msg) => { if (node) node.classList.add('ps-missing'); miss.push([node, msg]); };
       formEl.querySelectorAll('.ps-missing').forEach((x) => x.classList.remove('ps-missing'));
-      if (!String(A.operatorName || '').trim()) need(formEl.querySelector('[data-need="operatorName"]'), 'Enter your name.');
+      if (!String(A.operatorName || '').trim()) need(formEl.querySelector('[data-need="operatorName"]'), S ? "Enter the operator's name." : 'Enter your name.');
       if (!String(A.location || '').trim()) need(formEl.querySelector('[data-need="location"]'), `Enter the ${locLabel.toLowerCase()}.`);
       form.readings.forEach((r) => {
         const x = num(A.readings[r.key]);
@@ -426,7 +475,8 @@ AD.views.prestart = (function () {
       const fitGap = form.fit.findIndex((f, i) => !A.fit[i]);
       if (fitGap >= 0) form.fit.forEach((f, i) => { if (!A.fit[i]) need(formEl.querySelector(`[data-fit="${i}"]`), i === fitGap ? 'Answer every fit for duty question.' : null); });
       const open = form.items.filter((it) => !(A.items[it.n] && A.items[it.n].result));
-      open.forEach((it, i) => need(formEl.querySelector(`.ps-item[data-n="${it.n}"]`), i ? null : `Tap Check${hasNA ? ', Damaged or N/A' : ' or Damaged'} for ${open.map((x) => x.n).join(', ')}.`));
+      const [ok, bad] = S ? ['OK', 'Fault'] : ['Check', 'Damaged'];
+      open.forEach((it, i) => need(formEl.querySelector(`.ps-item[data-n="${it.n}"]`), i ? null : `Tap ${ok}${hasNA ? `, ${bad} or N/A` : ` or ${bad}`} for ${open.map((x) => x.n).join(', ')}.`));
       form.items.forEach((it) => {
         const a = A.items[it.n] || {};
         if (a.result === 'Damaged' && !String(a.note || '').trim()) need(formEl.querySelector(`.ps-item[data-n="${it.n}"] [data-note]`).closest('.ps-field'), `Say what's wrong with ${it.n}. ${it.title}.`);
@@ -436,7 +486,7 @@ AD.views.prestart = (function () {
         const gaps = ['faultHazard', 'faultRepair'].filter((k) => !A.faults[k]);
         gaps.forEach((k, i) => need(formEl.querySelector(`[data-fq="${k}"]`), i ? null : 'Answer the fault questions: is it a safety hazard, and does it need immediate repair?'));
       }
-      if (sig.isEmpty()) need(formEl.querySelector('[data-sig]'), 'Sign off at the bottom.');
+      if (sig.isEmpty()) need(formEl.querySelector('[data-sig]'), S ? "Sign the operator's initial box." : 'Sign off at the bottom.');
       return miss;
     }
 
@@ -518,6 +568,7 @@ AD.views.prestart = (function () {
   }
 
   function drawDone(el, v, row, key) {
+    const sheet = !!(F.forType(v.type) || {}).sheet;
     const damaged = row.items.filter((it) => it.result === 'Damaged');
     const unfit = row.fit.slice(0, F.UNFIT_COUNT).some((f) => f.answer === 'Yes');
     const park = row.readings.faultHazard === 'Yes' || row.readings.faultRepair === 'Yes';
@@ -527,7 +578,9 @@ AD.views.prestart = (function () {
       <p class="ps-sub">${esc(v.id)} · ${esc(row.operatorName)} · ${esc(T.fmtDateTime(Date.now()))}</p>
       ${unfit ? `<div class="ps-note ps-note-bad"><b>Don't operate ${esc(v.id)}.</b> You're unfit for duty: contact management now.</div>` : ''}
       ${park ? `<div class="ps-note ps-note-bad"><b>Park ${esc(v.id)}.</b> Contact the hirer or supervisor and the plant operator. Don't use it until the supervisor or plant operator gives clearance.</div>` : ''}
-      ${damaged.length ? `<div class="ps-note ps-note-warn">${damaged.length === 1 ? '1 item' : `${damaged.length} items`} marked damaged (${esc(damaged.map((it) => `${it.n}. ${it.label}`).join(', '))}). ${damaged.length === 1 ? 'A defect has' : 'Defects have'} been raised on ${esc(v.id)} for the workshop.</div>` : ''}
+      ${damaged.length ? `<div class="ps-note ps-note-warn">${sheet
+        ? `${damaged.length === 1 ? '1 fault' : `${damaged.length} faults`} identified`
+        : `${damaged.length === 1 ? '1 item' : `${damaged.length} items`} marked damaged`} (${esc(damaged.map((it) => `${it.n}. ${it.label}`).join(', '))}). ${damaged.length === 1 ? 'A defect has' : 'Defects have'} been raised on ${esc(v.id)} for the workshop.</div>` : ''}
       ${!unfit && !park && !damaged.length ? '<p class="ps-done-ok">All checks OK. The office has it.</p>' : ''}
       ${isPublic()
         ? `<button type="button" class="btn btn-secondary ps-block" data-again>Another pre start on ${esc(v.id)}</button>`

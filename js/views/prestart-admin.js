@@ -35,6 +35,8 @@ AD.prestartAdmin = (function () {
   // Which version of the excavator form a pre start was done on (prestart-forms.js): 1 before 16 Dec 2026,
   // 2 on 16 Dec (the JR checks on the long Astrea form), 3 from 17 Dec (the JR form itself). 0 if not an excavator's.
   const exVersion = (p) => (p.form === 'excavator' ? Number((p.readings || {}).formVersion) || 1 : 0);
+  // How the JR form (version 3) words the answers saved as Check and Damaged.
+  const JR_WORDS = { Check: 'OK', Damaged: 'Fault' };
   // The operator said a fault is a safety hazard or needs immediate repair (the excavator form's fault questions).
   const parkIt = (p) => { const r = p.readings || {}; return r.faultHazard === 'Yes' || r.faultRepair === 'Yes'; };
   function resultBadge(p) {
@@ -180,7 +182,7 @@ AD.prestartAdmin = (function () {
           <ul class="ps-rec-list">${(p.items || []).map((it) => `<li class="${it.result === 'Damaged' ? 'ps-rec-bad' : ''}">
               <span><b>${esc(it.n)}. ${esc(it.label)}</b>${it.detail ? `<small>${esc(it.detail)}</small>` : ''}
                 ${it.note ? `<em>${esc(it.note)}</em>` : ''}${thumbs(photos[it.n])}</span>
-              <b class="${it.result === 'Damaged' ? 'ps-bad' : it.result === 'Check' ? 'ps-ok' : ''}">${esc(it.result || '—')}</b></li>`).join('')}</ul>
+              <b class="${it.result === 'Damaged' ? 'ps-bad' : it.result === 'Check' ? 'ps-ok' : ''}">${esc((exVersion(p) >= 3 && JR_WORDS[it.result]) || it.result || '—')}</b></li>`).join('')}</ul>
           ${p.comments || (photos.comments || []).length || faultQs || reported ? `<h3 class="ps-rec-h">${faultsTitle}</h3>${p.comments ? `<p>${esc(p.comments)}</p>` : ''}${thumbs(photos.comments)}
             ${faultQs ? `<ul class="ps-rec-list">${faultQs}</ul>` : ''}${reported}` : ''}
           ${defects.length || (p.defectIds || []).length ? `<h3 class="ps-rec-h">Defects raised</h3><ul class="ps-rec-defects">${defects.map((d) =>
@@ -261,6 +263,7 @@ AD.prestartAdmin = (function () {
     },
     // Version 2 of the excavator form (16 Dec 2026): the JR Safety checks on the long Astrea form.
     excavator2: {
+      title: 'Excavator Pre Start Checklist',
       pdf: 'assets/forms/excavator-pre-start-checklist-2.pdf',
       fields: [
         commonFields[0], commonFields[1],                                                             // Date, Operator Name
@@ -294,6 +297,7 @@ AD.prestartAdmin = (function () {
     },
     // Version 1 (to 16 Dec 2026): Astrea's own 14 excavator checks.
     excavator: {
+      title: 'Excavator Pre Start Checklist',
       pdf: 'assets/forms/excavator-pre-start-checklist.pdf',
       fields: commonFields.concat([
         [501.4, (p) => p.vehicleId],                                                                  // Plant Number
@@ -611,7 +615,7 @@ AD.prestartAdmin = (function () {
       if (over) extras.push({ title: 'Details of faults or defects and action taken', note: paras.filter(Boolean).join('\n'), photos: [] });
       (p.items || []).forEach((it) => {
         const list = photos[it.n] || [];
-        if (list.length) extras.push({ title: `${it.n}. ${it.label || ''}: ${it.result || '-'}`, note: it.note, photos: list, red: it.result === 'Damaged' });
+        if (list.length) extras.push({ title: `${it.n}. ${it.label || ''}: ${JR_WORDS[it.result] || it.result || '-'}`, note: it.note, photos: list, red: it.result === 'Damaged' });
       });
       if ((photos.comments || []).length) extras.push({ title: 'Faults and defects', note: p.comments, photos: photos.comments });
 
@@ -638,7 +642,7 @@ AD.prestartAdmin = (function () {
     if (extras.length) {
       const W = 595.32, H = 841.92, M = 40, CW = W - 2 * M;
       let page = null, y = 0, count = 0;
-      const head = `${formDef.title} - ${p.vehicleId} - ${T.fmtKey(p.checkDate)}`;
+      const head = `${tpl.title || formDef.title} - ${p.vehicleId} - ${T.fmtKey(p.checkDate)}`;
       const newPage = () => {
         page = pdf.addPage([W, H]); count++;
         page.drawText(winAnsi(head), { x: M, y: H - M - 4, size: 12, font: bold, color: INKC });
@@ -679,7 +683,7 @@ AD.prestartAdmin = (function () {
       }
     }
 
-    pdf.setTitle(`${p.vehicleId} ${formDef.title} ${T.fmtKey(p.checkDate)}`);
+    pdf.setTitle(`${p.vehicleId} ${tpl.title || formDef.title} ${T.fmtKey(p.checkDate)}`);
     return pdf;
   }
 

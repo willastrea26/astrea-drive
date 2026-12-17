@@ -13,6 +13,9 @@
  *
  * `version` goes up when a form's checks change. It's saved with each pre
  * start, so an old one is still printed on the paper form it was done on.
+ *
+ * `sheet` (excavators): the paper form's own wording, which the phone shows
+ * in the paper form's order in place of its usual headings and labels.
  */
 window.AD = window.AD || {};
 
@@ -38,15 +41,16 @@ AD.prestartForms = (function () {
   // (no fit for duty or lifting declaration, as the JR form has neither).
   // Version 1 (to 16 Dec 2026) had Astrea's own 14 checks; version 2 (16 Dec)
   // had the JR checks plus fit for duty and a lifting declaration, on the
-  // long Astrea form; version 3 (from 17 Dec) is the JR form itself.
+  // long Astrea form; version 3 (from 17 Dec) is the JR form itself. On the
+  // phone it's in the sheet's own words and order too (`sheet`, below).
   const excavator = {
     key: 'excavator',
     version: 3,
-    title: 'Excavator Pre Start Checklist',
+    title: 'Daily Plant Inspection Check List',
     label: 'Excavator pre start',
     locationLabel: 'Job site',
     readings: [
-      { key: 'hours', label: 'Hour meter reading', unit: 'hrs', required: true }
+      { key: 'hours', label: 'Hour meter', unit: 'hrs', required: true }
     ],
     // `remember`: kept on the phone for next time; `initial`: the first-time answer.
     extras: [
@@ -56,18 +60,34 @@ AD.prestartForms = (function () {
     // The fault questions from the JR form: asked once a fault is reported.
     faults: true,
     fit: [],
+    // The sheet's wording, which the phone uses instead of its usual words (prestart.js). What's
+    // saved doesn't change: answers are still Check / Damaged / N/A, shown as OK / Fault / N/A.
+    sheet: {
+      checks: 'Plant Operator Daily Safety Check List',
+      intro: 'Operators are required to check the following items before commencing work. These records form the basis of a plant maintenance procedure and will be subject to random inspection. Keep record with the machine at all times.',
+      key: [['✓', 'OK, no obvious defect'], ['✗', 'Fault identified, use report below'], ['N/A', 'Item not applicable to machine or operator']],
+      head: 'Before commencing operations check',
+      results: { Check: '✓ OK', Damaged: '✗ Fault' },
+      operators: "Operator's name and initial",
+      faults: 'Details of faults or defects and action taken',
+      hazard: 'Does fault constitute a safety hazard?',
+      repair: 'Does machine require immediate repair?',
+      park: ['If YES to either, PARK MACHINE.', 'Contact the hirer or supervisor and plant operator. Machine should not be used until supervisor or plant operator gives clearance.'],
+      foot: 'Any faults found not listed in the above categories that affect the safe operation of the machine must be reported to the supervisor immediately.'
+    },
+    // Each line of the sheet's check list, split at its dash into title and detail.
     items: [
       { n: '1', title: 'Cabin', detail: 'Access, egress, seating, seatbelts, loose objects, controls, ROPS or FOPS' },
       { n: '2', title: 'Visibility', detail: 'Windscreen, windows, wipers, washers, mirrors' },
-      { n: '3', title: 'Electrical system', detail: 'Lights, amber beacon, horn, reverse/travel alarm' },
+      { n: '3', title: 'Electrical system', detail: 'Lights, amber beacon, horn, rev travel alarm' },
       { n: '4', title: 'Hydraulics', detail: 'Rams, hoses, leaks, wear' },
       { n: '5', title: 'Leaks', detail: 'Engine, transmission, final drives, cooling systems' },
       { n: '6', title: 'Brakes', detail: 'Emergency and service' },
       { n: '7', title: 'Neutral start', detail: '' },
       { n: '8', title: 'Compulsory signs, reflective tape, reflectors', detail: '' },
-      { n: '9', title: 'Air con and fire extinguisher', detail: '' },
-      { n: '10', title: 'Panels, guards and chassis', detail: 'Damage to panels/guards, cracks to chassis/frame/body' },
-      { n: '11', title: 'Wheels, tyres, tracks', detail: 'Wear, tension, pressure' },
+      { n: '9', title: 'Misc', detail: 'Air con, fire extinguisher' },
+      { n: '10', title: 'Damage to - panels/guards. Cracks to - chassis/frame/body', detail: '' },
+      { n: '11', title: 'Wheels, tyres, tracks', detail: 'Wear/tension/pressure' },
       { n: '12', title: 'Hitch (safety pin)', detail: 'Wear' },
       { n: '13', title: 'Articulated joint/linkage', detail: '' },
       { n: '14', title: 'Environmental spill kit', detail: '' },
