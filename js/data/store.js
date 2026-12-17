@@ -404,6 +404,38 @@ AD.store = (function () {
     await Promise.all(tasks);
   }
 
+  // ---------- Documents on a machine's QR code --------------------------
+  // Ticking "QR code" on a document copies its file into the public
+  // 'qr-documents' bucket under a long random folder name; only the machine's
+  // sticker code gets the list of those links (prestart_documents() in
+  // supabase/create-qr-documents.sql). Unticking deletes the copy, so its old
+  // link stops working. The file in the private bucket is never touched.
+  const QR_BUCKET = 'qr-documents';
+  const extOf = (s) => (String(s || '').match(/\.[a-z0-9]{1,8}$/i) || [''])[0];
+
+  async function setDocumentOnQr(doc, on) {
+    if (!doc || !doc.storagePath) throw new Error('that document has no file attached');
+    if (on) {
+      if (doc.qrPath) return doc;
+      const name = String(doc.name || 'document');
+      const random = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
+      const path = `${doc.vehicleId}/${random}/${safeName(extOf(name) ? name.slice(0, -extOf(name).length) : name)}${extOf(doc.storagePath) || extOf(name)}`;
+      const cp = await sb().storage.from(BUCKET).copy(doc.storagePath, path, { destinationBucket: QR_BUCKET });
+      if (cp.error) throw cp.error;
+      try {
+        return await update('documents', doc.id, { qrPath: path });
+      } catch (e) {
+        try { await sb().storage.from(QR_BUCKET).remove([path]); } catch (x) { /* best effort */ }
+        throw e;
+      }
+    }
+    if (!doc.qrPath) return doc;
+    const old = doc.qrPath;
+    const rec = await update('documents', doc.id, { qrPath: '' });
+    try { await sb().storage.from(QR_BUCKET).remove([old]); } catch (e) { /* no longer listed anywhere */ }
+    return rec;
+  }
+
   /** Short-lived signed URL for a file in the private bucket.
    *  Pass { download: 'filename.ext' } to make the response Content-Disposition:
    *  attachment, which forces the browser to download rather than render inline —
@@ -421,6 +453,10 @@ AD.store = (function () {
    *  but the row delete fails, the row is just an orphan metadata entry which
    *  the UI already treats as "no file attached". */
   async function removeDocument(doc) {
+    if (doc.qrPath) {
+      // Its QR copy first, so its link stops working (see setDocumentOnQr).
+      try { await sb().storage.from(QR_BUCKET).remove([doc.qrPath]); } catch (e) { /* best effort */ }
+    }
     if (doc.storagePath) {
       const { error } = await sb().storage.from(BUCKET).remove([doc.storagePath]);
       if (error && error.statusCode !== '404' && error.statusCode !== 404) throw error;
@@ -484,5 +520,5 @@ AD.store = (function () {
     return remove('employee_documents', doc.id);
   }
 
-  return { load, all, withArchived, get, available: (table) => !unavailable.has(table), insert, update, upsert, remove, log, on, uid, importFuel, loadTolls, importTolls, tollsState: () => tollsState, tollsProgress: () => tollsProgress, onTollProgress, uploadDocument, signDocumentUrl, removeDocument, renameDocumentCategory, reorderDocuments, uploadVehiclePhoto, removeVehiclePhoto, uploadEmployeeDocument, removeEmployeeDocument };
+  return { load, all, withArchived, get, available: (table) => !unavailable.has(table), insert, update, upsert, remove, log, on, uid, importFuel, loadTolls, importTolls, tollsState: () => tollsState, tollsProgress: () => tollsProgress, onTollProgress, uploadDocument, signDocumentUrl, removeDocument, setDocumentOnQr, renameDocumentCategory, reorderDocuments, uploadVehiclePhoto, removeVehiclePhoto, uploadEmployeeDocument, removeEmployeeDocument };
 })();

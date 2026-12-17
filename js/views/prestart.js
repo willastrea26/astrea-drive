@@ -2,7 +2,8 @@
  * Pre start on the phone: #/prestart/<vehicleId>?k=<code> is what each
  * machine's QR sticker opens. No login: the code in the link is what lets
  * someone do that one machine's pre start, and it's all they can see (the
- * app shows nothing else to someone not signed in). Office staff signed in
+ * app shows nothing else to someone not signed in), along with any of the
+ * machine's documents the office has put on the QR code. Office staff signed in
  * to Drive can also do one (#/prestart/<vehicleId>, or #/prestart to pick).
  *
  * The machine's details come from prestart_machine() and the pre start goes
@@ -59,6 +60,38 @@ AD.views.prestart = (function () {
   const notSetUp = (e) => /PGRST202|PGRST205|42P01|42883|schema cache|could not find the function|does not exist/i.test(errText(e)) || /PGRST202|PGRST205|42P01|42883/.test(String(e && e.code));
   const noSignal = (e) => /failed to fetch|network|load failed|internet/i.test(errText(e));
   const NOT_ON = "Pre starts aren't switched on yet. Ask the office.";
+
+  // ---------------------------------------------------------------- the machine's documents
+  // The ones the office ticked "QR code" on (its Documents tab), as a fold-out
+  // list under the header. prestart_documents() gives the list only for the
+  // sticker's code (or to office staff); each file is a public link in the
+  // 'qr-documents' bucket (supabase/create-qr-documents.sql). If that isn't
+  // set up yet, or there's no signal, the pre start just shows without it.
+  const QR_BUCKET = 'qr-documents';
+  function docFileName(d) {
+    const name = String(d.name || 'document').replace(/[\\/:*?"<>|]+/g, '_');
+    const ext = (String(d.qrPath).match(/\.[a-z0-9]{1,8}$/i) || [''])[0];
+    return /\.[a-z0-9]{1,8}$/i.test(name) ? name : name + ext;
+  }
+  async function showDocs(box, v, key) {
+    if (!box) return;
+    let docs = [];
+    try {
+      const { data, error } = await AD.sb.rpc('prestart_documents', { p_id: v.id, p_key: key || null });
+      if (error) throw error;
+      docs = (Array.isArray(data) ? data : []).filter((d) => d && d.qrPath);
+    } catch (e) { return; }
+    if (!docs.length || !box.isConnected) return;
+    const link = (d, download) => AD.sb.storage.from(QR_BUCKET).getPublicUrl(d.qrPath, download ? { download: docFileName(d) } : undefined).data.publicUrl;
+    box.innerHTML = `<details class="ps-docs">
+      <summary>${I.file || ''}<span>Documents</span><b>${docs.length}</b></summary>
+      <p class="ps-hint">${esc(v.id)}'s documents from the office. Tap one to open it, or Download to save it to your phone.</p>
+      <ul>${docs.map((d) => `<li>
+        <a class="ps-doc" href="${esc(link(d))}" target="_blank" rel="noopener">${AD.fileIcon ? AD.fileIcon(d.qrPath) : ''}<span><b>${esc(d.name)}</b>${d.category || d.sizeBytes ? `<small>${esc([d.category, d.sizeBytes && AD.fmtBytes ? AD.fmtBytes(d.sizeBytes) : ''].filter(Boolean).join(' · '))}</small>` : ''}</span></a>
+        <a class="ps-doc-dl" href="${esc(link(d, true))}" aria-label="Download ${esc(d.name)}">${I.download || ''}<span>Download</span></a>
+      </li>`).join('')}</ul>
+    </details>`;
+  }
 
   // For office staff who land here without being signed in.
   const staffLink = () => (isPublic() ? '<button type="button" class="ps-staff" data-ps-staff>Office staff: sign in</button>' : '');
@@ -330,6 +363,7 @@ AD.views.prestart = (function () {
         ${facts.length ? `<dl class="ps-facts">${facts.map(([k, x]) => `<div><dt>${esc(k)}</dt><dd>${esc(x)}</dd></div>`).join('')}</dl>` : ''}
         <p class="ps-who">${I.calendar} ${esc(T.fmtKeyLong ? T.fmtKeyLong(today) : T.fmtKey(today))}</p>
       </header>
+      <div data-docs></div>
       ${last ? `<div class="ps-note">Already done today at ${esc(T.fmtTime(last.submittedAt))} by ${esc(last.operatorName || 'someone')}. You can still do another, e.g. for a second operator or shift.</div>` : ''}
       ${draft ? `<div class="ps-note">Carrying on from where ${A.operatorName ? esc(A.operatorName) : 'someone'} left off on this phone. Photos and signatures need adding again.
         <button type="button" class="ps-restart" data-restart>Start again</button></div>` : ''}
@@ -342,6 +376,7 @@ AD.views.prestart = (function () {
       ${staffLink()}
     </form>`;
     wireStaff(el);
+    showDocs(el.querySelector('[data-docs]'), v, key);
 
     const formEl = el.querySelector('form');
     const restart = formEl.querySelector('[data-restart]');

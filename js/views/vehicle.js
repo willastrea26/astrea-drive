@@ -177,6 +177,27 @@ AD.views.vehicle = (function () {
       toast(`${doc.name} deleted`);
       draw();
     }));
+    // "QR code" ticks. The cell swallows clicks so ticking doesn't also open the document.
+    tb.querySelectorAll('[data-qr-cell]').forEach((c) => (c.onclick = (e) => e.stopPropagation()));
+    tb.querySelectorAll('[data-qr]').forEach((box) => (box.onchange = async () => {
+      const doc = AD.store.get('documents', box.dataset.qr);
+      if (!doc) return;
+      const on = box.checked;
+      box.disabled = true;
+      try {
+        await AD.store.setDocumentOnQr(doc, on);
+      } catch (err) {
+        box.checked = !on;
+        box.disabled = false;
+        const msg = String((err && (err.message || err.error)) || err);
+        return toast(/bucket not found|qrpath|pgrst204|schema cache|42703/i.test(msg)
+          ? "Documents on the QR code aren't switched on yet: run supabase/create-qr-documents.sql in Supabase."
+          : `Couldn't ${on ? 'add' : 'take'} ${doc.name} ${on ? 'to' : 'off'} the QR code: ${msg}`, 'error');
+      }
+      try { await AD.store.log(`Document ${on ? 'added to' : 'taken off'} ${v.id}'s QR code: ${doc.name}`, v.id); } catch (e) { /* the change itself is saved */ }
+      toast(on ? `Anyone who scans ${v.id}'s QR code can now download ${doc.name}` : `${doc.name} taken off ${v.id}'s QR code`);
+      draw();
+    }));
     if (tab === 'documents') bindDocsDnd(tb, v);
   }
 
@@ -584,6 +605,11 @@ AD.views.vehicle = (function () {
         if (groupIdx[cat] == null) { groupIdx[cat] = groups.length; groups.push({ cat, docs: [] }); }
         groups[groupIdx[cat]].docs.push(d);
       });
+      // Machines with a pre start QR sticker: a "QR code" tick on each file lets
+      // anyone who scans the sticker open or download it (store.setDocumentOnQr).
+      const qrable = !!(AD.prestartForms && AD.prestartForms.forType(v.type));
+      const cols = qrable ? 5 : 4;
+      const onQr = qrable ? docs.filter((d) => d.storagePath && d.qrPath).length : 0;
       const docRow = (d) => {
         const hasFile = !!d.storagePath;
         const sub = hasFile && d.uploadedBy ? `<span class="t2">${esc(d.uploadedBy)}</span>` : (!hasFile ? '<span class="t2 muted">Placeholder — no file attached</span>' : '');
@@ -592,6 +618,9 @@ AD.views.vehicle = (function () {
           <td><div class="doc-cell"><span class="doc-grip" aria-hidden="true"></span>${icon}<div class="doc-name">${hasFile ? `<a class="id" href="#" data-open="${d.id}">${esc(d.name)}</a>` : `<span>${esc(d.name)}</span>`}${sub}</div></div></td>
           <td class="num col-opt">${hasFile ? AD.fmtBytes(d.sizeBytes) : dash}</td>
           <td class="col-opt nowrap">${hasFile && d.uploadedAt ? T.fmtKey(d.uploadedAt.slice(0, 10)) : dash}</td>
+          ${qrable ? `<td class="col-qr" data-qr-cell>${hasFile
+            ? `<input type="checkbox" class="doc-qr" data-qr="${d.id}"${d.qrPath ? ' checked' : ''} aria-label="Let anyone who scans ${esc(v.id)}'s QR code download ${esc(d.name)}" title="${d.qrPath ? `On ${esc(v.id)}'s QR code: untick to take it off` : `Tick to let anyone who scans ${esc(v.id)}'s QR code download it`}">`
+            : dash}</td>` : ''}
           <td class="col-action">
             ${hasFile ? `<button class="btn btn-link" data-download="${d.id}">Download</button>` : ''}
             <button class="btn btn-link btn-danger-ghost" data-delete="${d.id}">${hasFile ? 'Delete' : 'Remove'}</button>
@@ -599,7 +628,7 @@ AD.views.vehicle = (function () {
       };
       const body = groups.map((g) => `
         <tr class="doc-group" draggable="true" data-cat="${esc(g.cat)}">
-          <td colspan="4">
+          <td colspan="${cols}">
             <span class="doc-grip doc-group-grip" aria-hidden="true"></span>
             <span class="doc-group-name">${esc(g.cat)}</span>
             <span class="doc-group-count">${g.docs.length}</span>
@@ -609,13 +638,14 @@ AD.views.vehicle = (function () {
         ${g.docs.map(docRow).join('')}`).join('');
       return `
       <div class="tab-tools">
-        <span class="t2">${docs.length} document${docs.length === 1 ? '' : 's'} on file${groups.length > 1 ? ` · ${groups.length} categories` : ''}</span>
+        <span class="t2">${docs.length} document${docs.length === 1 ? '' : 's'} on file${groups.length > 1 ? ` · ${groups.length} categories` : ''}${onQr ? ` · ${onQr} on the QR code` : ''}</span>
         <button class="btn btn-sm btn-primary" data-upload>${I.plus} Upload document</button>
       </div>
+      ${qrable && docs.some((d) => d.storagePath) ? `<p class="doc-qr-hint">${I.qr || ''}<span>Tick <b>QR code</b> to let anyone who scans ${esc(v.id)}'s pre start sticker open or download that document on their phone, with no login. Leave receipts and anything private unticked.</span></p>` : ''}
       <div class="table-wrap"><table class="data doc-table"><thead><tr>
-        <th>Document</th><th class="num col-opt">Size</th><th class="col-opt">Uploaded</th><th class="col-action"><span class="hide">Actions</span></th>
+        <th>Document</th><th class="num col-opt">Size</th><th class="col-opt">Uploaded</th>${qrable ? '<th class="col-qr">QR code</th>' : ''}<th class="col-action"><span class="hide">Actions</span></th>
       </tr></thead><tbody id="doc-tbody">
-      ${body || '<tr><td colspan="4" class="empty">No documents yet. Click “Upload document” to add one.</td></tr>'}
+      ${body || `<tr><td colspan="${cols}" class="empty">No documents yet. Click “Upload document” to add one.</td></tr>`}
       </tbody></table></div>`;
     }
 
