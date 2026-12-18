@@ -3,7 +3,8 @@
  * machine's QR sticker opens. No login: the code in the link is what lets
  * someone do that one machine's pre start, and it's all they can see (the
  * app shows nothing else to someone not signed in), along with any of the
- * machine's documents the office has put on the QR code. Office staff signed in
+ * machine's documents the office has put on the QR code and its pre starts at
+ * its current job (showExtras). Office staff signed in
  * to Drive can also do one (#/prestart/<vehicleId>, or #/prestart to pick).
  *
  * The machine's details come from prestart_machine() and the pre start goes
@@ -61,29 +62,32 @@ AD.views.prestart = (function () {
   const noSignal = (e) => /failed to fetch|network|load failed|internet/i.test(errText(e));
   const NOT_ON = "Pre starts aren't switched on yet. Ask the office.";
 
-  // ---------------------------------------------------------------- the machine's documents
-  // The ones the office ticked "QR code" on (its Documents tab), as a fold-out
-  // list under the header. prestart_documents() gives the list only for the
-  // sticker's code (or to office staff); each file is a public link in the
-  // 'qr-documents' bucket (supabase/create-qr-documents.sql). If that isn't
-  // set up yet, or there's no signal, the pre start just shows without it.
+  // ---------------------------------------------------------------- documents and earlier pre starts
+  // Two fold-out lists under the header, each shown only when it has something in it:
+  //  - Documents: the ones the office ticked "QR code" on (the machine's Documents
+  //    tab). prestart_documents() lists them only for the sticker's code (or to
+  //    office staff); each file is a public link in the 'qr-documents' bucket
+  //    (supabase/create-qr-documents.sql).
+  //  - Previous pre starts: the machine's pre starts at its current job (the job
+  //    site on its latest one), each as its filled-in PDF or all as one, made on
+  //    the phone by the office's PDF code (prestart-admin.js). prestart_history()
+  //    and prestart_record() hand them out only for the sticker's code
+  //    (supabase/create-prestart-history.sql).
+  // If either isn't set up yet, or there's no signal, the pre start just shows without it.
   const QR_BUCKET = 'qr-documents';
+  const HIST_SHOWN = 10;   // the rest behind "Show all"
   function docFileName(d) {
     const name = String(d.name || 'document').replace(/[\\/:*?"<>|]+/g, '_');
     const ext = (String(d.qrPath).match(/\.[a-z0-9]{1,8}$/i) || [''])[0];
     return /\.[a-z0-9]{1,8}$/i.test(name) ? name : name + ext;
   }
-  async function showDocs(box, v, key) {
-    if (!box) return;
-    let docs = [];
-    try {
-      const { data, error } = await AD.sb.rpc('prestart_documents', { p_id: v.id, p_key: key || null });
-      if (error) throw error;
-      docs = (Array.isArray(data) ? data : []).filter((d) => d && d.qrPath);
-    } catch (e) { return; }
-    if (!docs.length || !box.isConnected) return;
+  const quietRpc = async (name, args) => {
+    try { const { data, error } = await AD.sb.rpc(name, args); return error ? null : data; } catch (e) { return null; }
+  };
+
+  function docsHtml(v, docs) {
     const link = (d, download) => AD.sb.storage.from(QR_BUCKET).getPublicUrl(d.qrPath, download ? { download: docFileName(d) } : undefined).data.publicUrl;
-    box.innerHTML = `<details class="ps-docs">
+    return `<details class="ps-docs">
       <summary>${I.file || ''}<span>Documents</span><b>${docs.length}</b></summary>
       <p class="ps-hint">${esc(v.id)}'s documents from the office. Tap one to open it, or Download to save it to your phone.</p>
       <ul>${docs.map((d) => `<li>
@@ -91,6 +95,66 @@ AD.views.prestart = (function () {
         <a class="ps-doc-dl" href="${esc(link(d, true))}" aria-label="Download ${esc(d.name)}">${I.download || ''}<span>Download</span></a>
       </li>`).join('')}</ul>
     </details>`;
+  }
+
+  function histHtml(v, site, rows) {
+    const row = (p, i) => {
+      const park = p.faultHazard === 'Yes' || p.faultRepair === 'Yes';
+      const jr = p.form === 'excavator' && Number(p.formVersion) >= 3;   // the JR sheet says "fault"
+      const n = Number(p.damagedCount) || 0;
+      const [res, tone] = p.unfit ? ['Unfit for duty', 'bad'] : park ? ['Park the machine', 'bad']
+        : n ? [jr ? `${n} fault${n === 1 ? '' : 's'}` : `${n} damaged`, 'warn'] : ['All OK', 'ok'];
+      return `<li${i >= HIST_SHOWN ? ' hidden' : ''}>
+        <span class="ps-hist-when"><b>${esc(T.fmtKeyLong ? T.fmtKeyLong(p.checkDate) : T.fmtKey(p.checkDate))}</b>
+          <small>${esc([T.fmtTime(p.submittedAt), p.operatorName].filter(Boolean).join(' · '))}</small>
+          <em class="ps-res ps-res-${tone}">${esc(res)}</em></span>
+        <button type="button" class="ps-doc-dl" data-hist="${esc(p.id)}" aria-label="Download the pre start from ${esc(T.fmtKey(p.checkDate))} as a PDF">${I.download || ''}<span>PDF</span></button>
+      </li>`;
+    };
+    return `<details class="ps-docs ps-hist">
+      <summary>${I.clock || I.file || ''}<span>Previous pre starts</span><b>${rows.length}</b></summary>
+      <p class="ps-hint">${esc(v.id)}'s pre starts at this job${site ? `: <b>${esc(site)}</b>` : ''}. ${rows.length > 1 ? 'Download one, or all of them as one PDF.' : 'Download it as a PDF.'}</p>
+      ${rows.length > 1 ? `<button type="button" class="ps-hist-all" data-hist-all>${I.download || ''}<span>Download all ${rows.length} as one PDF</span></button>` : ''}
+      <ul>${rows.map(row).join('')}</ul>
+      ${rows.length > HIST_SHOWN ? `<button type="button" class="ps-hist-more" data-hist-more>Show all ${rows.length}</button>` : ''}
+    </details>`;
+  }
+
+  function wireHistory(box, v, key, hist) {
+    const AP = AD.prestartAdmin;
+    if (!AP) return;
+    // The PDFs show the machine's serial number (its VIN), which prestart_machine() doesn't send.
+    const machine = Object.assign({}, v, { vin: hist.vin || v.vin || '' });
+    const src = {
+      fetch: async (id) => {
+        const { data, error } = await AD.sb.rpc('prestart_record', { p_id: v.id, p_key: key || null, p_ps: id });
+        if (error) throw error;
+        if (!data) throw new Error("that pre start isn't available any more");
+        return data;
+      },
+      vehicle: () => machine
+    };
+    box.querySelectorAll('[data-hist]').forEach((b) => (b.onclick = () => AP.downloadForm(b.dataset.hist, b, src)));
+    const all = box.querySelector('[data-hist-all]');
+    if (all) all.onclick = () => {
+      const rows = hist.rows.slice().reverse();   // oldest first, like pages in the book
+      const span = rows.length > 1 ? `${T.fmtKey(rows[0].checkDate)} to ${T.fmtKey(rows[rows.length - 1].checkDate)}` : T.fmtKey(rows[0].checkDate);
+      AP.downloadForms(rows.map((r) => r.id), `${v.id} Pre Starts ${String(hist.site || '').slice(0, 40).trim()} ${span}.pdf`.replace(/\s+/g, ' '), all, src);
+    };
+    const more = box.querySelector('[data-hist-more]');
+    if (more) more.onclick = () => { box.querySelectorAll('.ps-hist li[hidden]').forEach((li) => { li.hidden = false; }); more.remove(); };
+  }
+
+  async function showExtras(box, v, key, onSite) {
+    if (!box) return;
+    const args = { p_id: v.id, p_key: key || null };
+    const [docsData, hist] = await Promise.all([quietRpc('prestart_documents', args), quietRpc('prestart_history', args)]);
+    if (!box.isConnected) return;
+    const docs = (Array.isArray(docsData) ? docsData : []).filter((d) => d && d.qrPath);
+    const rows = hist && Array.isArray(hist.rows) ? hist.rows.filter((p) => p && p.id) : [];
+    box.innerHTML = (docs.length ? docsHtml(v, docs) : '') + (rows.length ? histHtml(v, hist.site, rows) : '');
+    if (rows.length) wireHistory(box, v, key, Object.assign({}, hist, { rows }));
+    if (hist && hist.site && onSite) onSite(String(hist.site));
   }
 
   // For office staff who land here without being signed in.
@@ -376,7 +440,24 @@ AD.views.prestart = (function () {
       ${staffLink()}
     </form>`;
     wireStaff(el);
-    showDocs(el.querySelector('[data-docs]'), v, key);
+    // Documents and previous pre starts. With them comes the job site of the
+    // machine's last pre start: offered under an empty job site field, so the
+    // same job keeps the same spelling (what "this job" goes by).
+    showExtras(el.querySelector('[data-docs]'), v, key, (site) => {
+      const inp = el.querySelector('form input[name="location"]');
+      if (!inp || String(inp.value).trim() || el.querySelector('.ps-suggest')) return;
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'ps-suggest';
+      chip.innerHTML = `<span>Same job as last time?</span> <b>${esc(site)}</b>`;
+      chip.onclick = () => {
+        inp.value = site;
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+        chip.remove();
+      };
+      inp.addEventListener('input', () => chip.remove(), { once: true });
+      inp.closest('.ps-field').after(chip);
+    });
 
     const formEl = el.querySelector('form');
     const restart = formEl.querySelector('[data-restart]');

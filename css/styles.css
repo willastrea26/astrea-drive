@@ -3560,6 +3560,22 @@ body.public-mode { background: var(--paper-2); }
 .ps-doc small { font-size: 13.5px; color: var(--muted); }
 .ps-doc-dl { flex: none; display: inline-flex; align-items: center; gap: 6px; padding: 9px 12px; border: 1px solid var(--rule-strong); border-radius: var(--r); font-size: 14px; font-weight: 700; color: var(--blue); text-decoration: none; }
 .ps-doc-dl .ico { width: 16px; height: 16px; }
+button.ps-doc-dl { background: none; font-family: inherit; cursor: pointer; }
+/* Previous pre starts at this job: the same fold-out look, a "download all" button and a line per pre start. */
+.ps-hist-all { display: flex; align-items: center; justify-content: center; gap: 8px; width: calc(100% - 32px); margin: 2px 16px 4px; padding: 11px 14px; border: 1px solid var(--rule-strong); border-radius: var(--r); background: var(--paper-2); font: inherit; font-size: 15px; font-weight: 700; color: var(--blue); cursor: pointer; }
+.ps-hist-all .ico { width: 17px; height: 17px; }
+.ps-hist-all:disabled, button.ps-doc-dl:disabled { opacity: .6; cursor: progress; }
+.ps-hist-when { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.ps-hist-when b { font-size: 15.5px; font-weight: 600; color: var(--ink); }
+.ps-hist-when small { font-size: 13.5px; color: var(--muted); overflow-wrap: anywhere; }
+.ps-res { font-style: normal; font-size: 13px; font-weight: 700; }
+.ps-res-ok { color: var(--green); }
+.ps-res-warn { color: #d98a1f; }
+.ps-res-bad { color: var(--red); }
+.ps-hist-more { display: block; margin: 0 auto 10px; border: 0; background: none; padding: 6px; font: inherit; font-size: 14px; font-weight: 700; color: var(--blue); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+/* Under an empty job site: the machine's last job site, one tap to use it. */
+.ps-suggest { display: block; width: 100%; margin: -4px 0 12px; padding: 9px 12px; border: 1px dashed var(--blue-line); border-radius: var(--r); background: var(--blue-tint); font: inherit; font-size: 14px; text-align: left; color: var(--ink-2); cursor: pointer; }
+.ps-suggest b { color: var(--blue); }
 /* Vehicle Documents tab: the "QR code" tick on machines with a pre start sticker. */
 .doc-table .col-qr { width: 1%; text-align: center; white-space: nowrap; }
 .doc-qr { width: 17px; height: 17px; margin: 0; vertical-align: middle; accent-color: var(--blue); cursor: pointer; }

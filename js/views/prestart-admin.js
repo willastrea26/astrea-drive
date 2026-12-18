@@ -692,16 +692,23 @@ AD.prestartAdmin = (function () {
     saveBlob(new Blob([await pdf.save()], { type: 'application/pdf' }), safeFile(`${p.vehicleId} Pre Start ${p.checkDate} ${T.fmtTime(p.submittedAt).replace(':', '')}.pdf`));
   }
 
+  // Where the downloads below get each pre start in full and its machine. The
+  // office reads the table and its own vehicle list; the QR page passes its
+  // own (prestart_record() and the machine it loaded: see prestart.js).
+  const OFFICE = { fetch: fetchFull, vehicle: vehicleAny };
+
   /** Fetch one pre start in full and download it as the filled-in paper form. */
-  async function downloadForm(id, btn) {
+  async function downloadForm(id, btn, src = OFFICE) {
+    const label = btn ? btn.innerHTML : '';
     if (btn) btn.disabled = true;
     try {
-      const p = await fetchFull(id);
-      await formPdf(p, vehicleAny(p.vehicleId));
+      if (btn && src !== OFFICE) btn.textContent = 'Making…';
+      const p = await src.fetch(id);
+      await formPdf(p, src.vehicle(p.vehicleId));
     } catch (e) {
       toast(`Couldn't make the PDF: ${e.message || e}`, 'error');
     } finally {
-      if (btn) btn.disabled = false;
+      if (btn) { btn.disabled = false; if (src !== OFFICE) btn.innerHTML = label; }
     }
   }
 
@@ -709,9 +716,9 @@ AD.prestartAdmin = (function () {
    * Several pre starts as one PDF, one filled-in form after another (in the
    * order given). Fetched one at a time: each carries its photos.
    */
-  async function downloadForms(ids, fileName, btn) {
+  async function downloadForms(ids, fileName, btn, src = OFFICE) {
     if (!ids.length) return;
-    if (ids.length === 1) { await downloadForm(ids[0], btn); return; }
+    if (ids.length === 1) { await downloadForm(ids[0], btn, src); return; }
     const label = btn ? btn.innerHTML : '';
     if (btn) btn.disabled = true;
     try {
@@ -719,8 +726,8 @@ AD.prestartAdmin = (function () {
       const out = await lib.PDFDocument.create();
       for (let i = 0; i < ids.length; i++) {
         if (btn) btn.textContent = `Making ${i + 1} of ${ids.length}…`;
-        const p = await fetchFull(ids[i]);
-        const one = await buildForm(p, vehicleAny(p.vehicleId));
+        const p = await src.fetch(ids[i]);
+        const one = await buildForm(p, src.vehicle(p.vehicleId));
         (await out.copyPages(one, one.getPageIndices())).forEach((pg) => out.addPage(pg));
       }
       out.setTitle(fileName.replace(/\.pdf$/, ''));
